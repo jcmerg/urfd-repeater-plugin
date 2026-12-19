@@ -284,25 +284,6 @@ void CRepeaterDmrProtocol::RemoveRepeater(uint32_t rptrId)
 ////////////////////////////////////////////////////////////////////////////////////////
 // streams helpers
 
-// deviation from DMRMMDVMProtocol.cpp: urfd's CProtocol::OnDvFramePacketIn reads
-// a radio's GPS Info LC only for IsDmrProtocol(), which is not virtual and names
-// urfd's own DMR protocols; the same here for the plugin's, then the base
-void CRepeaterDmrProtocol::OnDvFramePacketIn(std::unique_ptr<CDvFramePacket> &Frame, const CIp *Ip)
-{
-	// a DMR radio's GPS Info LC among the embedded LCs, once per burst
-	if ( 1 == Frame->GetDmrPacketSubid() )
-	{
-		auto stream = GetStream(Frame->GetStreamId(), Ip);
-		double lat, lon;
-		if ( stream && stream->DmrGpsIn(*Frame, lat, lon) )
-		{
-			g_Reflector.GetUsers()->Location(stream->GetUserCallsign(), lat, lon);
-			g_Reflector.ReleaseUsers();
-		}
-	}
-	CProtocol::OnDvFramePacketIn(Frame, Ip);
-}
-
 void CRepeaterDmrProtocol::OnDvHeaderPacketIn(std::unique_ptr<CDvHeaderPacket> &Header, const CIp &Ip, uint8_t cmd, uint8_t CallType, uint8_t slot, uint32_t sourceTG)
 {
 	bool lastheard = false;

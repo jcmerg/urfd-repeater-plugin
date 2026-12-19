@@ -91,8 +91,8 @@ protected:
 	// CheckDynamicTimeouts, each at its pace; the vendor's Task calls it every round
 	void TaskDmr(void);
 
-	// a DMR radio's GPS Info LC: urfd reads it for its own DMR protocols only
-	void OnDvFramePacketIn(std::unique_ptr<CDvFramePacket> &, const CIp * = nullptr) override;
+	// a DMR radio's GPS Info LC goes to last heard and, with [APRS], to APRS-IS
+	bool ReadsDmrGps(void) const override { return true; }
 
 	// the repeater with this id; the caller holds the clients lock (GetClients)
 	std::shared_ptr<CRepeaterClient> FindRepeater(CClients *, uint32_t rptrId) const;

@@ -12,7 +12,7 @@ static TGs and the one it keyed up on last.
 The plugin is loaded as `ipsc.so`, its settings are the section `[IPSC]` of
 `urfd.ini`.
 
-**Requirement**: urfd-ng 4.47.1 or later. The plugin fits only the urfd it was
+**Requirement**: urfd-ng 4.48.1 or later. The plugin fits only the urfd it was
 built against (version, build options and class layouts are checked at load
 time), so rebuild it with every urfd update.
 
@@ -124,7 +124,8 @@ base-36 digits for the ID without its last digit, then that digit).
   on urfd's hotspots: to 4001–4026 (links the slot to module A–Z) and to 4000
   (unlinks).
 - Data: SMS, GPS data and other IPSC data packets are dropped. A radio's
-  position in the embedded LC of its voice (GPS Info LC) does reach urfd.
+  position in the embedded LC of its voice (GPS Info LC) does reach urfd: last
+  heard and, with urfd's `[APRS]` upload, aprs.fi.
 - XCMP/XNL, traffic between the repeaters (they see only the master), IPv6.
 
 ## Origins
@@ -188,7 +189,6 @@ Repeater core (`core/RepeaterDmr.cpp`, `core/RepeaterClient.cpp`, from urfd-ng `
 - `AddRepeater` takes the place of the login: the gatekeeper's `MayLink`; a known repeater at a new address has its streams and pending calls closed and its client replaced, its slots kept (as MMDVM does on a NAT rebind); the static TGs are applied every time. `RemoveRepeater` closes the repeater's streams and pending calls first.
 - The callsign of a repeater that is not in the DMR ID database is a valid, unique one of its own (see above).
 - RPT1 of a call's header is that callsign too. MMDVM takes RPT1 from the DMR ID database alone; for a repeater ID that is not in it the header is invalid and the call opens only with its first voice, and a call without voice (a link to a TG, TG 4000) does nothing.
-- A radio's GPS Info LC is read here, as urfd reads it only for its own DMR protocols; then the frame goes on as in urfd.
 - `TalkerAlias = false` sends no talker alias at all, neither urfd's own nor the source's.
 - `FallbackDmrId`, `TalkerAlias` and `DynamicTimeout` are the plugin's own keys and are read again on a reload; MMDVM reads `FallbackDmrId` once.
 - The dynamic module's timeout is the plugin's own (`DynamicTimeout` of `[IPSC]`); MMDVM's is a class static shared with urfd's hotspots. urfd's dashboard still shows the time left from `[MMDVM]`'s value.
