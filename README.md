@@ -36,6 +36,15 @@ IPSC voice translator (`ipsc/IpscVoice.cpp`, from RYSEN `ipsc_voice.py`):
 - A voice header or terminator DMRD whose LC fails its RS(12,9) check is sent with the LC built from source and destination.
 - RYSEN tests not ported, because they cover RYSEN's own announcements and alias: `encode_reflector_private_speech`, `reflector_session_drops_stale_talker_alias`, `encode_skips_alias_when_repeater_opts_out`, `begin_reflector_encode_session_keeps_call_seq`.
 
+IPSC master (`ipsc/IpscMaster.cpp`, from RYSEN `ipsc_master.py` and the session mapping of `ipsc_proxy.py`):
+
+- Star topology: the repeaters do not see each other. `MASTER_REG_REPLY` reports one peer (the master) and every `PEER_LIST_REPLY` is empty, where RYSEN counts and lists all registered peers.
+- One socket, sessions keyed by peer ID, each with its own voice translator: voice from urfd for a repeater goes to that repeater only (`ipsc_proxy.py` ran one master process per repeater; RYSEN sends to all peers). A packet counts for a session only when it comes from the session's IP.
+- NAT rebind: a re-registration with the same ID from the same IP and a new port updates the port and keeps the session. A re-registration from another IP is refused, as in RYSEN.
+- Keep-alive, `MASTER_ALIVE_REQ`, `PEER_LIST_REQ` and `DE_REG_REQ` are honoured only from the session's IP (RYSEN checks the ID alone for alive and de-registration).
+- No proxy messages (`PRIN`/`PRCL`), no selfcare, no ACL files and no `send_config`; `allowedIds` and `allowedIps` of the configuration stand in for the ACLs. XCMP/XNL, group and private data and unknown opcodes are dropped.
+- `Reconfigure` changes the allow lists, the timeout, the talker alias switch and the key at once; sessions that are no longer allowed are removed. The master ID and the timestamp rule of existing sessions stay as they were created.
+
 ## License
 
 GPLv3 or later, see LICENSE.

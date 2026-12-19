@@ -1,0 +1,408 @@
+// IPSC master state machine tests. The cases follow RYSEN ipsc_master.py behaviour (RYSEN 4af599c, GPLv3),
+// Copyright (C) 2026 Shane Daley, M0VUB <shane@freestar.network>, with the star topology of this plugin.
+#include "tests/check.h"
+
+#include <algorithm>
+#include <fstream>
+#include <sstream>
+#include <string>
+
+#include "ipsc/IpscConst.h"
+#include "ipsc/IpscMaster.h"
+
+using namespace RPT_NS;
+
+namespace
+{
+const uint32_t MASTER = 123000;
+const uint32_t RPT_A = 123456, RPT_B = 123457, RPT_C = 123458;
+const uint32_t IP_A = 0x0A000001, IP_B = 0x0A000002;
+
+struct SSent { SAddr to; Bytes pkt; };
+struct SRemoved { uint32_t id; std::string why; };
+struct SReg { uint32_t id; bool isNew; uint16_t port; };
+
+struct CFake : CIpscMasterEvents
+{
+    std::vector<SSent> sent;
+    std::vector<SReg> regs;
+    std::vector<SRemoved> removed;
+    std::vector<SDmrd> dmrds;
+    void Send(const SAddr &to, const Bytes &p) override { sent.push_back({to, p}); }
+    void Registered(const SIpscSession &s, bool isNew) override { regs.push_back({s.peerId, isNew, s.addr.port}); }
+    void Removed(uint32_t id, const char *why) override { removed.push_back({id, why}); }
+    void DmrdIn(const SIpscSession &, const SDmrd &d) override { dmrds.push_back(d); }
+};
+
+SIpscMasterConfig Cfg()
+{
+    SIpscMasterConfig c;
+    c.masterId = MASTER;
+    return c;
+}
+
+void Put32(Bytes &b, uint32_t v) { for (int s = 24; s >= 0; s -= 8) b.push_back(uint8_t(v >> s)); }
+
+Bytes Req(uint8_t op, uint32_t id, bool status = true)
+{
+    Bytes b{op};
+    Put32(b, id);
+    if (status)
+    {
+        b.push_back(0x6A);
+        for (uint8_t x : {0x00, 0x00, 0x00, 0x05, 0x04, 0x02, 0x04, 0x01})
+            b.push_back(x);
+    }
+    return b;
+}
+
+void Feed(CIpscMaster &m, const Bytes &p, SAddr from, Clock now) { m.Datagram(p.data(), p.size(), from, now); }
+
+Bytes Hex(const char *h)
+{
+    Bytes b;
+    for (size_t i = 0; h[i] && h[i + 1]; i += 2)
+        b.push_back(uint8_t(std::stoi(std::string(h + i, 2), nullptr, 16)));
+    return b;
+}
+
+void Register(CIpscMaster &m, uint32_t id, SAddr a, Clock now = 0) { Feed(m, Req(MASTER_REG_REQ, id), a, now); }
+
+struct SLine { int ts; int burst; Bytes raw; };
+std::vector<SLine> ReadLines(const std::string &name)
+{
+    std::vector<SLine> out;
+    std::ifstream f("tests/vectors/" + name);
+    std::string line;
+    while (std::getline(f, line))
+    {
+        std::istringstream s(line);
+        SLine l;
+        std::string hex;
+        if (!(s >> l.ts >> l.burst >> hex))
+            continue;
+        l.raw = Hex(hex.c_str());
+        out.push_back(l);
+    }
+    return out;
+}
+
+// a group voice packet of the capture, as if repeater `id` had sent it
+Bytes AsFrom(const SLine &l, uint32_t id)
+{
+    Bytes b = l.raw;
+    for (int i = 0; i < 4; i++)
+        b[1 + i] = uint8_t(id >> (24 - 8 * i));
+    return b;
+}
+}   // namespace
+
+TEST(register_reply_and_peer_list)
+{
+    CFake ev;
+    CIpscMaster m(Cfg(), ev);
+    const SAddr a{IP_A, 50000};
+    Register(m, RPT_A, a);
+    CHECK_EQ(ev.sent.size(), size_t(2));
+    if (ev.sent.size() != 2)
+        return;
+    CHECK(ev.sent[0].to == a);
+    CHECK_EQ(ev.sent[0].pkt, Hex("91""0001e078""6a00000005""0001""04020401"));
+    CHECK(ev.sent[1].to == a);
+    CHECK_EQ(ev.sent[1].pkt[0], uint8_t(PEER_LIST_REPLY));
+    CHECK_EQ(ev.sent[1].pkt, Hex("93""0001e078""0000"));   // no entry for 123456
+    CHECK_EQ(ev.regs.size(), size_t(1));
+    CHECK(ev.regs[0].isNew);
+    CHECK_EQ(m.Sessions().size(), size_t(1));
+    CHECK_EQ(m.Sessions()[0]->mode, uint8_t(0x6A));
+}
+
+TEST(star_peer_list_hides_others)
+{
+    CFake ev;
+    CIpscMaster m(Cfg(), ev);
+    Register(m, RPT_A, {IP_A, 50000});
+    ev.sent.clear();
+    Register(m, RPT_B, {IP_B, 50001});
+    CHECK_EQ(ev.sent.size(), size_t(2));
+    // the second repeater's list holds neither repeater: it is empty (opcode, master ID, length 0)
+    CHECK_EQ(ev.sent[1].pkt, Hex("93""0001e078""0000"));
+    CHECK_EQ(ev.sent[0].pkt, Hex("91""0001e078""6a00000005""0001""04020401"));   // still one peer
+    ev.sent.clear();
+    Feed(m, Req(PEER_LIST_REQ, RPT_A, false), {IP_A, 50000}, 1);
+    CHECK_EQ(ev.sent.size(), size_t(1));
+    CHECK_EQ(ev.sent[0].pkt, Hex("93""0001e078""0000"));
+    ev.sent.clear();
+    Feed(m, Req(PEER_LIST_REQ, 999, false), {0x0A0000FF, 1}, 1);   // unknown IP: no answer
+    CHECK_EQ(ev.sent.size(), size_t(0));
+}
+
+TEST(alive_reply)
+{
+    CFake ev;
+    CIpscMaster m(Cfg(), ev);
+    Register(m, RPT_A, {IP_A, 50000});
+    ev.sent.clear();
+    Feed(m, Req(MASTER_ALIVE_REQ, RPT_A), {IP_A, 50000}, 5);
+    CHECK_EQ(ev.sent.size(), size_t(1));
+    CHECK_EQ(ev.sent[0].pkt, Hex("97""0001e078""6a00000005""04020401"));
+    ev.sent.clear();
+    Feed(m, Req(MASTER_ALIVE_REQ, RPT_B), {IP_A, 50000}, 5);   // not registered
+    CHECK_EQ(ev.sent.size(), size_t(0));
+}
+
+TEST(dereg)
+{
+    CFake ev;
+    CIpscMaster m(Cfg(), ev);
+    Register(m, RPT_A, {IP_A, 50000});
+    ev.sent.clear();
+    Feed(m, Req(DE_REG_REQ, RPT_A, false), {IP_A, 50000}, 1);
+    CHECK_EQ(ev.sent.size(), size_t(1));
+    CHECK_EQ(ev.sent[0].pkt, Hex("9b""0001e078"));
+    CHECK_EQ(ev.removed.size(), size_t(1));
+    CHECK_EQ(ev.removed[0].id, RPT_A);
+    CHECK_EQ(ev.removed[0].why, std::string("deregistered"));
+    CHECK_EQ(m.Sessions().size(), size_t(0));
+}
+
+TEST(keepalive_timeout)
+{
+    CFake ev;
+    CIpscMaster m(Cfg(), ev);
+    Register(m, RPT_A, {IP_A, 50000}, 100);
+    Register(m, RPT_B, {IP_B, 50001}, 100);
+    CHECK_EQ(m.NextDeadline(), 160.0);
+    Feed(m, Req(MASTER_ALIVE_REQ, RPT_A), {IP_A, 50000}, 159);
+    m.Maintenance(160.05);   // B: 60.05 s without a packet; A: alive at 159
+    CHECK_EQ(ev.removed.size(), size_t(1));
+    CHECK_EQ(ev.removed[0].id, RPT_B);
+    CHECK_EQ(ev.removed[0].why, std::string("timeout"));
+    CHECK_EQ(m.Sessions().size(), size_t(1));
+    m.Maintenance(219.0);    // exactly 60 s after A's alive: still there
+    CHECK_EQ(m.Sessions().size(), size_t(1));
+    m.Maintenance(219.1);
+    CHECK_EQ(m.Sessions().size(), size_t(0));
+    CHECK_EQ(ev.removed.size(), size_t(2));
+}
+
+TEST(any_packet_of_a_peer_keeps_it_alive)
+{
+    CFake ev;
+    CIpscMaster m(Cfg(), ev);
+    Register(m, RPT_A, {IP_A, 50000}, 0);
+    Bytes junk = Req(0x55, RPT_A, false);
+    Feed(m, junk, {IP_A, 50000}, 50);
+    Feed(m, junk, {IP_B, 50000}, 55);   // another IP does not count
+    m.Maintenance(100);
+    CHECK_EQ(m.Sessions().size(), size_t(1));
+    m.Maintenance(110.1);
+    CHECK_EQ(m.Sessions().size(), size_t(0));
+}
+
+TEST(reregister_same_ip_new_port_keeps_session)
+{
+    CFake ev;
+    CIpscMaster m(Cfg(), ev);
+    Register(m, RPT_A, {IP_A, 50000}, 0);
+    CIpscVoice *voice = m.Sessions()[0]->voice.get();
+    ev.sent.clear();
+    Register(m, RPT_A, {IP_A, 50077}, 10);
+    CHECK_EQ(ev.regs.size(), size_t(2));
+    CHECK(!ev.regs[1].isNew);
+    CHECK_EQ(int(ev.regs[1].port), 50077);
+    CHECK_EQ(m.Sessions().size(), size_t(1));
+    CHECK_EQ(int(m.Sessions()[0]->addr.port), 50077);
+    CHECK(m.Sessions()[0]->voice.get() == voice);
+    CHECK_EQ(m.Sessions()[0]->since, 0.0);
+    CHECK_EQ(m.Sessions()[0]->lastKa, 10.0);
+    CHECK_EQ(ev.sent.size(), size_t(2));
+    CHECK_EQ(int(ev.sent[0].to.port), 50077);
+    CHECK_EQ(ev.removed.size(), size_t(0));
+}
+
+TEST(reregister_other_ip_refused)
+{
+    CFake ev;
+    CIpscMaster m(Cfg(), ev);
+    Register(m, RPT_A, {IP_A, 50000});
+    ev.sent.clear();
+    Register(m, RPT_A, {IP_B, 50000}, 5);
+    CHECK_EQ(ev.sent.size(), size_t(0));
+    CHECK_EQ(ev.regs.size(), size_t(1));
+    CHECK_EQ(m.Sessions()[0]->addr.ip, IP_A);
+    CHECK_EQ(m.Sessions()[0]->lastKa, 0.0);
+}
+
+TEST(unauthenticated_register_ignored)
+{
+    std::array<uint8_t, 20> key;
+    CHECK(CIpscAuth::ParseKey("0123456789abcdef0123456789abcdef01234567", key));
+    SIpscMasterConfig c = Cfg();
+    c.authKey = key;
+    CFake ev;
+    CIpscMaster m(c, ev);
+    const SAddr a{IP_A, 50000};
+    Feed(m, Req(MASTER_REG_REQ, RPT_A), a, 0);   // unsigned
+    std::array<uint8_t, 20> other = key;
+    other[0] ^= 1;
+    Feed(m, CIpscAuth(&other).Sign(Req(MASTER_REG_REQ, RPT_A)), a, 0);   // wrong key
+    CHECK_EQ(ev.sent.size(), size_t(0));
+    CHECK_EQ(m.Sessions().size(), size_t(0));
+    Feed(m, CIpscAuth(&key).Sign(Req(MASTER_REG_REQ, RPT_A)), a, 0);
+    CHECK_EQ(m.Sessions().size(), size_t(1));
+    CHECK_EQ(ev.sent.size(), size_t(2));
+    // the replies carry the digest
+    const CIpscAuth good(&key);
+    for (const auto &s : ev.sent)
+        CHECK(good.Check(s.pkt.data(), s.pkt.size()));
+    CHECK_EQ(ev.sent[0].pkt.size(), size_t(1 + 4 + 5 + 2 + 4 + 10));
+}
+
+TEST(allowed_ids_and_ips)
+{
+    SIpscMasterConfig c = Cfg();
+    c.allowedIds = {RPT_A, RPT_B};
+    c.allowedIps = {IP_A};
+    CFake ev;
+    CIpscMaster m(c, ev);
+    Register(m, RPT_C, {IP_A, 1});   // ID not allowed
+    Register(m, RPT_B, {IP_B, 1});   // IP not allowed
+    CHECK_EQ(ev.sent.size(), size_t(0));
+    CHECK_EQ(m.Sessions().size(), size_t(0));
+    Register(m, RPT_A, {IP_A, 1});
+    CHECK_EQ(m.Sessions().size(), size_t(1));
+
+    // SIGHUP: A is no longer allowed
+    c.allowedIds = {RPT_B};
+    c.allowedIps.clear();
+    m.Reconfigure(c);
+    CHECK_EQ(m.Sessions().size(), size_t(0));
+    CHECK_EQ(ev.removed.size(), size_t(1));
+    CHECK_EQ(ev.removed[0].id, RPT_A);
+}
+
+TEST(max_repeaters)
+{
+    SIpscMasterConfig c = Cfg();
+    c.maxRepeaters = 2;
+    CFake ev;
+    CIpscMaster m(c, ev);
+    Register(m, RPT_A, {IP_A, 1});
+    Register(m, RPT_B, {IP_B, 1});
+    ev.sent.clear();
+    Register(m, RPT_C, {0x0A000003, 1});
+    CHECK_EQ(ev.sent.size(), size_t(0));
+    CHECK_EQ(m.Sessions().size(), size_t(2));
+    Register(m, RPT_A, {IP_A, 2});   // a re-registration is no new session
+    CHECK_EQ(ev.sent.size(), size_t(2));
+}
+
+TEST(voice_from_unknown_or_wrong_ip_dropped)
+{
+    const auto lines = ReadLines("lateentry_ipsc_in.txt");
+    CHECK(lines.size() > 10);
+    CFake ev;
+    CIpscMaster m(Cfg(), ev);
+    // not registered
+    for (const auto &l : lines)
+        Feed(m, AsFrom(l, RPT_A), {IP_A, 1}, 0);
+    CHECK_EQ(ev.dmrds.size(), size_t(0));
+    Register(m, RPT_A, {IP_A, 1});
+    // registered, but from another IP
+    for (const auto &l : lines)
+        Feed(m, AsFrom(l, RPT_A), {IP_B, 1}, 0);
+    CHECK_EQ(ev.dmrds.size(), size_t(0));
+    // the same packets from the right IP (any port) are accepted
+    for (const auto &l : lines)
+        Feed(m, AsFrom(l, RPT_A), {IP_A, 4242}, 0);
+    CHECK(ev.dmrds.size() > 0);
+}
+
+TEST(data_and_xcmp_dropped)
+{
+    CFake ev;
+    CIpscMaster m(Cfg(), ev);
+    Register(m, RPT_A, {IP_A, 1});
+    const auto lines = ReadLines("lateentry_ipsc_in.txt");
+    CHECK(lines.size() > 0);
+    for (uint8_t op : {uint8_t(0x83), uint8_t(0x84), uint8_t(XCMP_XNL)})
+        for (const auto &l : lines)
+        {
+            Bytes b = AsFrom(l, RPT_A);
+            b[0] = op;
+            Feed(m, b, {IP_A, 1}, 1);
+        }
+    CHECK_EQ(ev.dmrds.size(), size_t(0));
+    CHECK_EQ(m.Sessions().size(), size_t(1));
+}
+
+TEST(group_voice_to_dmrd)
+{
+    const auto lines = ReadLines("lateentry_ipsc_in.txt");
+    CFake ev;
+    CIpscMaster m(Cfg(), ev);
+    Register(m, RPT_A, {IP_A, 1});
+    size_t head = 0;
+    for (size_t i = 0; i < lines.size() && ev.dmrds.empty(); i++)
+        if (lines[i].burst == VOICE_HEAD)
+            head = i;
+    // the HEAD of the capture, then its voice lines
+    CHECK(lines[0].burst == VOICE_HEAD);
+    for (size_t i = head; i < 12 && i < lines.size(); i++)
+        Feed(m, AsFrom(lines[i], RPT_A), {IP_A, 1}, 1);
+    CHECK(ev.dmrds.size() >= 4);
+    if (ev.dmrds.empty())
+        return;
+    const Bytes &raw = lines[0].raw;
+    const uint32_t src = uint32_t(raw[6]) << 16 | raw[7] << 8 | raw[8];
+    const uint32_t dst = uint32_t(raw[9]) << 16 | raw[10] << 8 | raw[11];
+    for (const auto &d : ev.dmrds)
+    {
+        CHECK_EQ(d.src, src);
+        CHECK_EQ(d.dst, dst);
+        CHECK_EQ(int(d.slot), lines[0].ts);
+        CHECK_EQ(d.rptr, RPT_A);
+        CHECK(d.streamId != 0);
+    }
+}
+
+TEST(senddmrd_reaches_only_that_repeater)
+{
+    CFake ev;
+    CIpscMaster m(Cfg(), ev);
+    const SAddr a{IP_A, 50000}, b{IP_B, 50001};
+    Register(m, RPT_A, a);
+    Register(m, RPT_B, b);
+    ev.sent.clear();
+
+    SDmrd d;
+    d.src = 1234567;
+    d.dst = 9001;
+    d.rptr = RPT_A;
+    d.slot = 1;
+    d.streamId = 0x11223344;
+    d.frameType = 2;   // data sync
+    d.dtypeVseq = 1;   // voice header
+    m.SendDmrd(RPT_A, d, 10.0);
+    SDmrd v = d;
+    for (int i = 0; i < 6; i++)
+    {
+        v.frameType = i == 0 ? 1 : 0;
+        v.dtypeVseq = uint8_t(i);
+        v.seq++;
+        for (size_t k = 0; k < 19; k++)
+            v.payload[k] = uint8_t(0x10 * i + k);
+        m.SendDmrd(RPT_A, v, 10.0 + 0.06 * (i + 1));
+    }
+    for (int i = 0; i < 40; i++)
+        m.Maintenance(10.0 + 0.06 * (i + 1));
+    CHECK(ev.sent.size() >= 3);
+    for (const auto &s : ev.sent)
+        CHECK(s.to == a);
+    // a session that does not exist takes nothing
+    const size_t n = ev.sent.size();
+    m.SendDmrd(999, d, 20.0);
+    m.Maintenance(20.1);
+    CHECK_EQ(ev.sent.size(), n);
+}

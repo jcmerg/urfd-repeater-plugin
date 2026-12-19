@@ -1,0 +1,86 @@
+// IPSC master state machine: registration, keep-alive, peer list and voice routing of the repeaters
+//
+// Port of RYSEN ipsc_master.py (RYSEN 4af599c, GPLv3), Copyright (C) 2026 Shane Daley, M0VUB <shane@freestar.network>,
+// and of the session mapping of ipsc_proxy.py. No urfd types: sockets and urfd are behind CIpscMasterEvents.
+#pragma once
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <optional>
+#include <set>
+#include <vector>
+
+#include "core/Dmrd.h"
+#include "core/Ns.h"
+#include "ipsc/IpscAuth.h"
+#include "ipsc/IpscPeerMeta.h"
+#include "ipsc/IpscVoice.h"
+
+RPT_NS_BEGIN
+
+struct SIpscMasterConfig
+{
+    uint32_t masterId = 0;
+    std::optional<std::array<uint8_t, 20>> authKey;   // none: authentication off
+    std::set<uint32_t> allowedIds;                    // empty: every ID
+    std::set<uint32_t> allowedIps;                    // empty: every IP (host order)
+    unsigned keepaliveTimeout = 60;
+    unsigned maxRepeaters = 64;
+    bool tsPreferCallInfo = false;
+    bool talkerAlias = true;
+};
+
+struct SIpscSession
+{
+    uint32_t peerId = 0;
+    SAddr addr;
+    uint8_t mode = 0;
+    SIpscPeerStatus status;
+    Clock lastKa = 0, since = 0;
+    std::unique_ptr<CIpscVoice> voice;
+};
+
+class CIpscMasterEvents
+{
+public:
+    virtual ~CIpscMasterEvents() = default;
+    virtual void Send(const SAddr &to, const Bytes &signedPacket) = 0;
+    virtual void Registered(const SIpscSession &s, bool isNew) = 0;
+    virtual void Removed(uint32_t peerId, const char *why) = 0;   // "deregistered", "timeout", "not allowed"
+    virtual void DmrdIn(const SIpscSession &s, const SDmrd &d) = 0;
+};
+
+class CIpscMaster
+{
+public:
+    CIpscMaster(const SIpscMasterConfig &cfg, CIpscMasterEvents &ev);
+
+    void Datagram(const uint8_t *p, size_t n, const SAddr &from, Clock now);   // ipsc_datagramReceived
+    void Maintenance(Clock now);                  // ipsc_maintenance_loop and every session's voice Poll
+    void SendDmrd(uint32_t peerId, const SDmrd &d, Clock now);                 // urfd -> one repeater
+    Clock NextDeadline() const;                   // +inf when idle
+    std::vector<const SIpscSession *> Sessions() const;
+    void Reconfigure(const SIpscMasterConfig &cfg);   // drops sessions that are no longer allowed
+
+private:
+    void OnRegReq(const uint8_t *p, size_t n, const SAddr &from, Clock now);
+    void OnAliveReq(const uint8_t *p, size_t n, const SAddr &from, Clock now);
+    void OnPeerListReq(const SAddr &from);
+    void OnDeRegReq(const uint8_t *p, size_t n, const SAddr &from);
+    void OnVoice(const uint8_t *p, size_t n, const SAddr &from, bool privateCall);
+    void SendPacket(const SAddr &to, const Bytes &packet);
+    void SendPeerList(const SAddr &to);
+    bool Allowed(uint32_t id, uint32_t ip) const;
+    void Remove(uint32_t peerId, const char *why);
+    bool AnySessionFromIp(uint32_t ip) const;
+
+    SIpscMasterConfig m_Cfg;
+    CIpscMasterEvents &m_Ev;
+    std::unique_ptr<CIpscAuth> m_Auth;
+    std::map<uint32_t, std::unique_ptr<SIpscSession>> m_Sessions;
+};
+
+RPT_NS_END

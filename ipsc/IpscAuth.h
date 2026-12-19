@@ -23,6 +23,8 @@ public:
     // key == nullptr: authentication off
     explicit CIpscAuth(const std::array<uint8_t, 20> *key);
 
+    bool Enabled() const { return m_On; }
+
     // n > 10 and the last 10 bytes are the digest of the bytes before them
     bool Check(const uint8_t *p, size_t n) const;
     // packet + digest, the packet unchanged when off
