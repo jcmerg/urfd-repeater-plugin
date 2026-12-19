@@ -1,0 +1,10 @@
+Hytera IP Multi-Site capture fixtures for the host tests (make check).
+
+Source: https://github.com/ShaYmez/RYSEN, directory tests/fixtures/hytera, commit 4af599c,
+the *.hex files copied unchanged. Licence of the source: GNU GPLv3 or later,
+Copyright (C) 2026 Shane Daley, M0VUB.
+
+Format: one packet as hex per line, lines starting with # are comments.
+
+These are upstream captures, unchanged: the IDs, names and callsigns in their comment lines come from
+the upstream project, not from this one.

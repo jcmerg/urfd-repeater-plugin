@@ -8,3 +8,5 @@ parity_in_dmrd.txt holds DMRD packets as hex.
 
 The ipsc2hbp captures are byte-identical upstream test vectors; the DMR IDs in them come from the
 upstream project, not from this one. They are kept unchanged.
+
+Hytera fixtures: see hytera/README.
