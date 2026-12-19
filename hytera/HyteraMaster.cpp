@@ -1,9 +1,11 @@
-// Hytera IP Multi-Site master state machine. Port of RYSEN hytera_master.py (P2P lifecycle) and of the session
-// mapping of hytera_proxy.py (RYSEN 4af599c, GPLv3), Copyright (C) 2026 Shane Daley, M0VUB <shane@freestar.network>
+// Hytera IP Multi-Site master state machine. Port of RYSEN hytera_master.py (P2P lifecycle and media) and of the
+// session mapping of hytera_proxy.py (RYSEN 4af599c, GPLv3), Copyright (C) 2026 Shane Daley, M0VUB <shane@freestar.network>
 #include "hytera/HyteraMaster.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <limits>
+#include <string>
 #include <utility>
 
 RPT_NS_BEGIN
@@ -29,6 +31,46 @@ std::string IpText(uint32_t ip)
 {
     std::string s = AddrText({ip, 0});
     return s.substr(0, s.rfind(':'));
+}
+
+// hytera_master.py hytera_send_system: `(wire_packet[8] & 0x3f) == 0x02` marks a call start
+constexpr uint8_t PACKET_TYPE_MASK = 0x3f;
+constexpr uint8_t PACKET_CALL_START = 0x02;
+
+std::string Hex(const uint8_t *p, size_t n)
+{
+    static const char digits[] = "0123456789abcdef";
+    std::string s;
+    s.reserve(2 * n);
+    for (size_t i = 0; i < n; i++)
+    {
+        s += digits[p[i] >> 4];
+        s += digits[p[i] & 0x0f];
+    }
+    return s;
+}
+
+// the fields of RYSEN's unknown_hytera_media_record, "-" for one the packet does not have
+std::string SlotTypeText(const uint8_t *p, size_t n)
+{
+    const auto slot = MediaSlotType(p, n);
+    if (!slot)
+        return "-";
+    const uint8_t b[2] = {uint8_t(*slot >> 8), uint8_t(*slot)};
+    return "0x" + Hex(b, 2);
+}
+
+std::string TimeslotText(const uint8_t *p, size_t n)
+{
+    const auto ts = MediaTimeslot(p, n);
+    return "ts" + (ts ? std::to_string(*ts) : std::string("-"));
+}
+
+uint16_t WireSlotType(const Bytes &media72)
+{
+    return media72.size() < MEDIA_SLOT_TYPE_OFFSET + 2
+               ? 0
+               : uint16_t(media72[MEDIA_SLOT_TYPE_OFFSET] << 8 | media72[MEDIA_SLOT_TYPE_OFFSET + 1]);
 }
 }   // namespace
 
@@ -104,6 +146,7 @@ void CHyteraMaster::End(uint32_t ip, const char *why)
     const uint32_t peerId = it->second->peerId;
     m_Sessions.erase(it);   // voice, pacer and RDAC state go with it, the pair is free again
     m_PoolFullLogged = false;
+    m_EarlyMediaLogged.erase(ip);
     if (announced)
         m_Ev.Removed(peerId, why);
     else
@@ -130,8 +173,20 @@ void CHyteraMaster::OnP2p(const uint8_t *p, size_t n, const SAddr &from, Clock n
     if (s)
         s->lastSeen = now;
 
-    if (UnwrapHmtpMedia(p, n))
-        return;   // HR106x media, not translated here
+    if (auto media = UnwrapHmtpMedia(p, n))
+    {
+        // HR106x media, from the IP of a session only
+        if (!s)
+        {
+            Refused(from.ip, "HMTP media from " + AddrText(from) + " dropped: no session of that IP");
+            return;
+        }
+        s->hmtpMode = true;
+        s->hmtpLearned = true;
+        s->hmtp = from;
+        OnMedia(*s, media->data(), media->size(), from, true, now);
+        return;
+    }
 
     const auto command = P2pCommandType(p, n);
     if (command == P2P_REGISTRATION)
@@ -253,6 +308,7 @@ void CHyteraMaster::ResetSession(SHyteraSession &s, Clock now)
     s.announcedId = 0;   // the host was told the client is gone: the next announcement is a new one
     s.since = now;
     s.rdacWaitFrom = now;
+    m_EarlyMediaLogged.erase(s.ip);   // a new session for the host: logged again
     // deviation from hytera_master.py: a fresh RDAC state, so the transaction counter restarts at its first poll
     // number and no repeater ID of the old session is left (RYSEN resets the step and the metadata only)
     if (s.rdacOn)
@@ -310,16 +366,20 @@ void CHyteraMaster::OnService(EHyteraSocket sock, unsigned pair, const uint8_t *
                              std::to_string(pair) + " from " + AddrText(from) + " dropped: no session of that IP");
         return;
     }
-    s->lastSeen = now;
     const bool keepalive = n == 1 && p[0] == 0x00;
+    if (sock == EHyteraSocket::DMR && !keepalive)
+    {
+        // hytera_master.py _hytera_media_received: only translated media moves the endpoint and touches the session
+        OnMedia(*s, p, n, from, false, now);
+        return;
+    }
+    s->lastSeen = now;
     if (keepalive)
         m_Ev.Send(sock, pair, from, Bytes{0x41});
-
     if (sock == EHyteraSocket::DMR)
     {
-        if (keepalive)
-            s->dmr = from;
-        return;   // media, not translated here
+        s->dmr = from;   // the 00 of a new source port moves the endpoint (NAT rebind)
+        return;
     }
 
     s->rdac = from;
@@ -398,7 +458,88 @@ void CHyteraMaster::Announce(SHyteraSession &s)
     m_Ev.Registered(s, isNew);
 }
 
-// hytera_master.py _send_hytera_media
+// hytera_master.py _hytera_media_received and _dispatch_hytera_dmrd
+void CHyteraMaster::OnMedia(SHyteraSession &s, const uint8_t *p, size_t n, const SAddr &from, bool hmtp, Clock now)
+{
+    // deviation from hytera_master.py _dispatch_hytera_dmrd: checked before the translation, so that no stream opens
+    // without the repeater ID, and logged once per session (RYSEN translates first and warns once per master)
+    if (!s.announced || s.peerId == 0)
+    {
+        if (m_EarlyMediaLogged.insert(s.ip).second)
+            m_Ev.Debug("media from " + AddrText(from) + " dropped: repeater ID not known yet");
+        return;
+    }
+    auto t = s.voice->Translate(p, n);
+    if (!t.dmrd)
+    {
+        MediaDropped(t.drop, p, n, from);
+        return;
+    }
+    SDmrd &d = *t.dmrd;
+    // _poll_hytera_rssi and _stamp_hytera_rssi: the latest RDAC reading of the slot, when there is one
+    if (s.rdacState)
+    {
+        s.rdacState->PollRssi(now);
+        if (const uint8_t rssi = s.rdacState->Rssi(d.slot))
+            d.rssi = rssi;
+    }
+    if (hmtp)
+    {
+        s.hmtp = from;
+        s.p2p = from;   // _touch_hytera_peer(update_p2p_addr=True)
+    }
+    else
+        s.dmr = from;
+    s.lastSeen = now;
+    // deviation from hytera_master.py _dispatch_hytera_dmrd: no ACL checks; urfd's gatekeeper and BlockProtocols
+    // decide. A private call goes on to the host as with IPSC: the core keeps it for Dial-a-TG control
+    m_Ev.DmrdIn(s, d);
+}
+
+void CHyteraMaster::MediaDropped(CHyteraVoice::EDrop why, const uint8_t *p, size_t n, const SAddr &from)
+{
+    using EDrop = CHyteraVoice::EDrop;
+    switch (why)
+    {
+    case EDrop::DATA:
+    {
+        // deviation from hytera_voice.py: SMS and data are a non-goal, dropped (RYSEN translates them)
+        const auto ids = MediaRadioIds(p, n);
+        m_Ev.Debug("data dropped: slot " + SlotTypeText(p, n) + " " + TimeslotText(p, n) + " " +
+                   (ids ? std::to_string(ids->first) + " -> " + std::to_string(ids->second) : std::string("-")) +
+                   " (" + AddrText(from) + ")");
+        break;
+    }
+    case EDrop::BAD_LENGTH:
+    case EDrop::UNKNOWN_CALL_TYPE:
+    case EDrop::UNKNOWN_SLOT:
+    {
+        // deviation from hytera_master.py _record_unknown_hytera_media: the fields of unknown_hytera_media_record
+        // go to Debug only, no JSONL capture file
+        const auto ids = MediaRadioIds(p, n);
+        m_Ev.Debug("unknown media: len " + std::to_string(n) + " slot " + SlotTypeText(p, n) + " " +
+                   TimeslotText(p, n) + " ids " +
+                   (ids ? std::to_string(ids->first) + "/" + std::to_string(ids->second) : std::string("-/-")) + " " +
+                   Hex(p, n) + " (" + AddrText(from) + ")");
+        break;
+    }
+    default:
+        // deviation from hytera_master.py: wakeup and Hytera sync, duplicates and a terminator without its stream
+        // are silent (RYSEN logs the control bursts at debug level)
+        break;
+    }
+}
+
+void CHyteraMaster::OutboundDropped(uint32_t peerId, const char *why)
+{
+    std::string &last = m_OutboundDropped[peerId];
+    if (last == why)
+        return;
+    last = why;
+    m_Ev.Debug("media for repeater " + std::to_string(peerId) + " suppressed: " + why);
+}
+
+// hytera_master.py _send_hytera_media. Called by the pacer: it only sends, it never calls the pacer again
 void CHyteraMaster::SendMedia(const SHyteraSession &s, const Bytes &media72)
 {
     if (s.hmtp)
@@ -411,7 +552,39 @@ void CHyteraMaster::SendMedia(const SHyteraSession &s, const Bytes &media72)
         m_Ev.Send(EHyteraSocket::DMR, s.pair, *s.dmr, media72);
 }
 
-void CHyteraMaster::SendDmrd(uint32_t, const SDmrd &, Clock) {}
+// hytera_master.py hytera_send_system, without late join (urfd has no such signal) and without REPEAT
+void CHyteraMaster::SendDmrd(uint32_t peerId, const SDmrd &d, Clock now)
+{
+    SHyteraSession *s = ByPeerId(peerId);
+    if (!s || !s->announced)
+    {
+        OutboundDropped(peerId, "repeater is not registered");
+        return;
+    }
+    if (!s->dmr && !s->hmtp)
+    {
+        OutboundDropped(peerId, "DMR service endpoint has not been negotiated");
+        return;
+    }
+    m_OutboundDropped.erase(peerId);
+    s->lastOutbound[d.slot == 2 ? 2 : 1] = now;   // any DMRD of the slot keeps its call open
+    const auto e = s->voice->Encode(d, d.rssi);
+    if (!e)
+        return;
+    if (e->paced)
+    {
+        s->pacer->Enqueue(e->ts, e->packet, now);
+        return;
+    }
+    const bool start = WireSlotType(e->packet) == SLOT_VOICE_LC_HEADER ||
+                       (e->packet[MEDIA_PACKET_TYPE_OFFSET] & PACKET_TYPE_MASK) == PACKET_CALL_START;
+    // a replacement stream or an extra header must not dump the 60 ms queue while the repeater is in RF playout
+    if (start && s->pacer->IsActive(e->ts))
+        return;
+    if (start)
+        s->pacer->ResetSlot(e->ts);
+    s->pacer->SendControl(e->packet);
+}
 
 // hytera_master.py hytera_maintenance_loop
 void CHyteraMaster::Maintenance(Clock now)
@@ -439,6 +612,20 @@ void CHyteraMaster::Maintenance(Clock now)
             s.rdacState->Restart();
             s.rdacWaitFrom = now;
         }
+        // deviation from hytera_master.py: RYSEN never ends an outbound call that lost its terminator. After
+        // OUTBOUND_GAP_TIMEOUT_S without a DMRD on the slot a synthesized terminator unkeys the repeater. The slot
+        // of the pacer starts afresh with it, so that the next call is not taken for this one (no dropped header,
+        // its 180 ms start buffer)
+        for (uint8_t ts = 1; ts <= 2; ts++)
+        {
+            if (!s.voice->OutStreamOpen(ts) || now < s.lastOutbound[ts] + OUTBOUND_GAP_TIMEOUT_S)
+                continue;
+            if (auto term = s.voice->SynthesizeTerm(ts))
+            {
+                s.pacer->ResetSlot(ts);
+                s.pacer->Enqueue(ts, term->packet, now);
+            }
+        }
         s.pacer->Poll(now);
     }
 }
@@ -454,6 +641,9 @@ Clock CHyteraMaster::NextDeadline() const
             next = std::min(next, *s.idSince + IDENTITY_WAIT_S);
         if (s.rdacOn && s.rdacState && s.rdacState->RepeaterId() == 0)
             next = std::min(next, s.rdacWaitFrom + IDENTITY_WAIT_S);
+        for (uint8_t ts = 1; ts <= 2; ts++)
+            if (s.voice->OutStreamOpen(ts))
+                next = std::min(next, s.lastOutbound[ts] + OUTBOUND_GAP_TIMEOUT_S);
         next = std::min(next, s.pacer->NextDeadline());
     }
     return next;

@@ -1,7 +1,8 @@
 // Hytera IP Multi-Site master state machine: sessions, P2P registration and service redirect, port pairs, RDAC
-// identity binding and keepalive watchdog of many repeaters on one P2P socket
+// identity binding, keepalive watchdog, voice both ways (DMR socket or HMTP) and live RSSI of many repeaters on one
+// P2P socket
 //
-// Port of RYSEN hytera_master.py (P2P lifecycle) and of the session mapping of hytera_proxy.py
+// Port of RYSEN hytera_master.py (P2P lifecycle and media) and of the session mapping of hytera_proxy.py
 // (RYSEN 4af599c, GPLv3), Copyright (C) 2026 Shane Daley, M0VUB <shane@freestar.network>.
 // No urfd types: sockets and urfd are behind CHyteraMasterEvents.
 #pragma once
@@ -85,7 +86,8 @@ public:
 
     // one datagram on the P2P socket or on the DMR or RDAC socket of pair "pair" (ignored for P2P)
     void Datagram(EHyteraSocket s, unsigned pair, const uint8_t *p, size_t n, const SAddr &from, Clock now);
-    void Maintenance(Clock now);       // watchdog, identity wait, stalled RDAC, pacers
+    void Maintenance(Clock now);       // watchdog, identity wait, stalled RDAC, outbound gap, pacers
+    // one DMRD for the repeater peerId only
     void SendDmrd(uint32_t peerId, const SDmrd &d, Clock now);
     Clock NextDeadline() const;        // +inf when idle
     std::vector<const SHyteraSession *> Sessions() const;
@@ -101,6 +103,10 @@ private:
     void OnStartup(SHyteraSession &s, uint8_t command, const uint8_t *p, size_t n, Clock now);
     void OnService(EHyteraSocket sock, unsigned pair, const uint8_t *p, size_t n, const SAddr &from, Clock now);
     void OnRdacEvent(SHyteraSession &s, CHyteraRdac::EEvent e, Clock now);
+    // one media body from the DMR socket of the session's pair, or from HMTP on P2P
+    void OnMedia(SHyteraSession &s, const uint8_t *p, size_t n, const SAddr &from, bool hmtp, Clock now);
+    void MediaDropped(CHyteraVoice::EDrop why, const uint8_t *p, size_t n, const SAddr &from);
+    void OutboundDropped(uint32_t peerId, const char *why);   // a Debug line when the reason changes
     bool BindId(SHyteraSession &s, uint32_t id, Clock now);   // false: the session ended
     SHyteraSession *NewSession(uint32_t ip, unsigned pair, Clock now);
     void ResetSession(SHyteraSession &s, Clock now);
@@ -122,6 +128,8 @@ private:
     bool m_PoolFullLogged = false;
     static constexpr size_t MAX_REFUSAL_LOGGED = 1024;   // bound for spoofed sources; full: forgotten, logged again
     std::set<uint32_t> m_RefusalLogged;                  // source IPs whose refusal was logged
+    std::set<uint32_t> m_EarlyMediaLogged;               // session IPs whose media before the ID was logged
+    std::map<uint32_t, std::string> m_OutboundDropped;   // by peer ID: the last reason outbound media was dropped
 };
 
 RPT_NS_END
