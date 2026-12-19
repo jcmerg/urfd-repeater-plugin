@@ -66,13 +66,17 @@ bool ParseIpscPeerStatus(const uint8_t *p, size_t n, SIpscPeerStatus &out, size_
     return true;
 }
 
+std::string IpscPeerModeText(uint8_t mode)
+{
+    std::string sig = SignalingLabel((mode >> 4) & 3);
+    sig[0] = char(sig[0] - 'a' + 'A');   // capitalize()
+    return sig + " TS1:" + SlotLabel((mode >> 2) & 3) + " TS2:" + SlotLabel(mode & 3);
+}
+
 std::map<std::string, std::string> IpscPeerDisplayFields(const SIpscPeerStatus &s)
 {
-    unsigned signaling = (s.mode >> 4) & 3, slot1 = (s.mode >> 2) & 3, slot2 = s.mode & 3;
-
-    std::string sig = SignalingLabel(signaling);
-    sig[0] = char(sig[0] - 'a' + 'A');   // capitalize()
-    std::string modeDesc = sig + " TS1:" + SlotLabel(slot1) + " TS2:" + SlotLabel(slot2);
+    unsigned slot1 = (s.mode >> 2) & 3, slot2 = s.mode & 3;
+    std::string modeDesc = IpscPeerModeText(s.mode);
 
     std::string protoType = ProtocolTypeLabel((s.protocol[0] >> 2) & 0x3F);
     std::string protoVer = Hex2(s.protocol[0]) + "." + Hex2(s.protocol[1]) + "." + Hex2(s.protocol[2]) + "." + Hex2(s.protocol[3]);

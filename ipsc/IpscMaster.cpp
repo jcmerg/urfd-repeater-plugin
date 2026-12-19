@@ -299,6 +299,14 @@ std::vector<const SIpscSession *> CIpscMaster::Sessions() const
     return out;
 }
 
+bool CIpscMaster::Drop(uint32_t peerId, const char *why)
+{
+    if (!m_Sessions.count(peerId))
+        return false;
+    Remove(peerId, why);
+    return true;
+}
+
 void CIpscMaster::Reconfigure(const SIpscMasterConfig &cfg)
 {
     // no repeater may see two master IDs: a new one ends every session, the repeaters register again

@@ -25,6 +25,9 @@ struct SIpscPeerStatus
 // Missing flags or protocol bytes are zero (parse_ipsc_peer_status)
 bool ParseIpscPeerStatus(const uint8_t *p, size_t n, SIpscPeerStatus &out, size_t offset = 5);
 
+// the mode byte as text, e.g. "Digital TS1:IPSC TS2:IPSC" (the DESCRIPTION before its cut to 19 characters)
+std::string IpscPeerModeText(uint8_t mode);
+
 // DESCRIPTION (19), SOFTWARE_ID (40), PACKAGE_ID (40), SLOTS (1), IPSC_FLAGS (4 bytes), IPSC_PROTOCOL (4 bytes),
 // the texts padded with blanks or cut to their width (ipsc_peer_display_fields)
 std::map<std::string, std::string> IpscPeerDisplayFields(const SIpscPeerStatus &s);

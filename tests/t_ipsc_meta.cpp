@@ -49,3 +49,9 @@ TEST(const_values)
     CHECK_EQ(MAX_SYNTH_BURSTS, 6);
     CHECK(SLOT_INTERVAL_S == 0.060);
 }
+
+TEST(peer_mode_text_uncut)
+{
+    CHECK_EQ(IpscPeerModeText(0x6A), std::string("Digital TS1:IPSC TS2:IPSC"));
+    CHECK_EQ(IpscPeerModeText(0x00), std::string("None TS1:disabled TS2:disabled"));
+}

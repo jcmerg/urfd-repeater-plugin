@@ -453,3 +453,26 @@ TEST(master_id_change_removes_sessions)
     CHECK_EQ(ev.removed.size(), size_t(2));
     CHECK_EQ(ev.removed[0].why, std::string("reconfigured"));
 }
+
+TEST(drop_ends_session_and_it_registers_again)
+{
+    CFake ev;
+    CIpscMaster m(Cfg(), ev);
+    Register(m, RPT_A, {IP_A, 1});
+    CHECK(!m.Drop(RPT_B, "admin"));
+    CHECK(m.Drop(RPT_A, "admin"));
+    CHECK_EQ(m.Sessions().size(), size_t(0));
+    CHECK_EQ(ev.removed.size(), size_t(1));
+    if (ev.removed.size() == 1)
+    {
+        CHECK_EQ(ev.removed[0].id, RPT_A);
+        CHECK_EQ(ev.removed[0].why, std::string("admin"));
+    }
+    // its keep-alive is not answered, a new registration is a new session
+    const size_t before = ev.sent.size();
+    Feed(m, Req(MASTER_ALIVE_REQ, RPT_A), {IP_A, 1}, 1);
+    CHECK_EQ(ev.sent.size(), before);
+    Register(m, RPT_A, {IP_A, 1}, 2);
+    CHECK_EQ(m.Sessions().size(), size_t(1));
+    CHECK(!ev.regs.empty() && ev.regs.back().isNew);
+}

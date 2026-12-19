@@ -1,12 +1,131 @@
 # urfd repeater plugin
 
-An urfd plugin that connects Motorola IPSC repeaters, and later Hytera IP Multi-Site repeaters, to the reflector.
+**English** | [Deutsch](README.de.md)
 
-## Build
+An urfd plugin that connects Motorola IPSC repeaters (IP Site Connect, e.g.
+MOTOTRBO XPR/SLR/DR repeaters) directly to the reflector, and later Hytera IP
+Multi-Site repeaters. urfd is the IPSC master; each repeater registers with it
+as a peer. A repeater's time slots work like the slots of an MMDVM hotspot on
+urfd's `[MMDVM]`: a talkgroup is a module, a slot carries the modules of its
+static TGs and the one it keyed up on last.
 
-    make URFD=/path/to/urfd-ng/reflector
+The plugin is loaded as `ipsc.so`, its settings are the section `[IPSC]` of
+`urfd.ini`.
 
-The plugin is bound to the urfd version it is built against. `make check` runs the host tests and needs only OpenSSL's libcrypto.
+**Requirement**: urfd-ng 4.47.1 or later. The plugin fits only the urfd it was
+built against (version, build options and class layouts are checked at load
+time), so rebuild it with every urfd update.
+
+## Build and install
+
+Clone this repository into `plugins/repeater/` of the urfd-ng checkout:
+
+```sh
+git clone <this repository> plugins/repeater
+```
+
+- **Docker**: the image builds every `plugins/<name>/` with urfd and puts
+  `ipsc.so` into `/usr/local/lib/urfd/`.
+- **Natively**: `make plugins` in `reflector/` builds it, `sudo make
+  plugins-install` copies it. By hand from here: `make
+  URFD=/path/to/urfd-ng/reflector` and `sudo make install` (`URFD=` defaults to
+  `../../reflector`, which needs its `urfd.mk`: `reflector/build.sh` copies it
+  from `config/urfd.mk`).
+- **Tests**: `make check` runs the host tests of the protocol code. It needs no
+  urfd, only OpenSSL's libcrypto (`CHECK_CFLAGS=` / `CHECK_LIBS=` where
+  pkg-config does not find it).
+- The target is Linux with GCC, as for urfd. On macOS, clang rejects the
+  `-MMD -MD` flags under `-Werror` and finds no `nlohmann/json.hpp` by itself;
+  the objects compile with `CXX="c++ -Wno-unused-command-line-argument
+  -I<directory with nlohmann/json.hpp>"`. The macOS linker does not link
+  `ipsc.so`, as it refuses the urfd symbols that stay open; that is expected.
+
+Then load it in `urfd.ini`:
+
+```ini
+[Plugins]
+Load = /usr/local/lib/urfd/ipsc.so
+```
+
+## Repeater setup (CPS)
+
+urfd takes the place of the IPSC master. In an existing IPSC network the master
+repeater becomes a peer too, and every site points at urfd. In the CPS of each
+repeater (network settings, IP Site Connect):
+
+- **Link type**: Peer
+- **Master IP**: the public IPv4 address of urfd
+- **Master UDP port**: `Port` of `[IPSC]` (56002); open it in the firewall for UDP
+- **Peer UDP port**: the repeater's own port, e.g. 56002 as well
+- **Authentication**: on, with the key of `AuthKey` (up to 40 hex digits)
+- **Repeater ID**: its own DMR ID; `AllowedIds` can list the IDs urfd takes
+
+## Configuration (urfd.ini)
+
+```ini
+[IPSC]
+Enable = true
+Port = 56002
+MasterId = 123000                  # the DMR ID of the master (urfd), not one of a repeater
+AuthKey = 0123456789abcdef         # the repeaters' IPSC authentication key
+AllowedIds = 123456                # empty: every repeater
+TGs = auto                         # every module with [Modules] TG<M>, on TS2
+TG9001 = A,TS1
+Repeater123456 = TS1=9001;TS2=9002 # the static TGs of repeater 123456
+```
+
+The keys are stored as `ipsc<Key>` in urfd's configuration.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `Enable` | false | starts the protocol |
+| `Port` | 56002 | UDP port of the master, 1024–65535; a change needs a restart |
+| `MasterId` | none | the master's DMR ID, 1–4294967295; required when enabled |
+| `AuthKey` | none | the IPSC authentication key, hex, up to 40 digits (filled with zeros on the left). Empty: no authentication |
+| `RequireAuth` | true | without `AuthKey` urfd refuses to start, as `[MMDVM]` refuses to start insecurely; `RequireAuth = false` lets repeaters in without authentication |
+| `AllowedIds` | empty = all | comma list of the repeater IDs that may register |
+| `AllowedIps` | empty = all | comma list of the IPv4 addresses repeaters may register from |
+| `KeepaliveTimeout` | 60 | seconds without a packet before a repeater is removed, 10–600 |
+| `MaxRepeaters` | 64 | repeaters registered at once, 1–1024 |
+| `TsPreferCallInfo` | false | the time slot of a voice burst from the call info byte instead of the burst type (for links that mix them up) |
+| `TalkerAlias` | true | the talker alias in the embedded LC to the repeaters |
+| `DynamicTimeout` | 5 | minutes a slot keeps the module it keyed up on, 0 = no timeout, as `[MMDVM]` (0–1440) |
+| `FallbackDmrId` | 0 | the DMR ID for callers from other modes without one, as `[MMDVM]`; 0 drops them |
+| `TG<n> = <M>[,TS1\|TS2]` | | the TG map, as `[MMDVM]`: TG `<n>` is module `<M>` on that slot (TS2 if none is given) |
+| `TGs = auto[,TS1\|TS2]` | | every module with a talkgroup (`[Modules] TG<M>`) gets it as its TG, on TS2 unless named; a `TG` line of the module or of the number wins |
+| `Repeater<id> = TS1=<tg>[,<tg>];TS2=...` | none | the static TGs of repeater `<id>`, in the options syntax of hotspots; every TG must be in the TG map |
+| `BlockProtocols` | | protocols blocked to and from the repeaters, as for the other protocols |
+| `Debug` | false | logs the packets the master drops (XCMP/XNL, data, unknown opcodes) |
+
+A reload (SIGHUP) reads the TG map, the static TGs of the registered repeaters,
+`TalkerAlias`, `DynamicTimeout`, `FallbackDmrId`, `Debug` and the master's
+settings (key, allow lists, timeout) again. Repeaters that are no longer
+allowed are removed; a new `MasterId` removes all of them, and they register
+again with the new one.
+
+A repeater's urfd callsign comes from the DMR ID database. A repeater ID that is
+not in it gets a callsign of its own: `RPT<id>` up to 4 digits, `R<id>` up to 6
+digits, and for longer IDs a unique form like `S02N9C7` (a letter and five
+base-36 digits for the ID without its last digit, then that digit).
+
+## Admin
+
+- **Admin page**: the section "IPSC repeaters" lists the registered repeaters
+  with ID, callsign, address, mode, version, the modules of TS1 and TS2, and the
+  times of the registration and of the last keep-alive. Its remove button drops
+  a repeater; the repeater registers again on its own.
+- **Admin socket**: `ipsc_list` (the repeaters), `ipsc_drop` with `id`; `status`
+  holds `ipsc_active` and `ipsc_repeaters`, `tg_list` with `"protocol": "ipsc"`
+  the TG map.
+
+## Not supported
+
+- Private calls from radio to radio (unit calls). A private call works only as
+  on urfd's hotspots: to 4001–4026 (links the slot to module A–Z) and to 4000
+  (unlinks).
+- Data: SMS, GPS data and other IPSC data packets are dropped. A radio's
+  position in the embedded LC of its voice (GPS Info LC) does reach urfd.
+- XCMP/XNL, traffic between the repeaters (they see only the master), IPv6.
 
 ## Origins
 
@@ -18,8 +137,19 @@ The protocol code is ported from these projects, all GPLv3 or later.
 | DMRlink | n0mjs710/DMRlink | 1f50db2 |
 | ipsc2hbp | n0mjs710/ipsc2hbp | b85edda |
 | dmr_utils3 | n0mjs710/dmr_utils3 | 079d3e4 |
+| urfd-ng (`DMRMMDVMProtocol.cpp`, `DMRMMDVMClient.cpp`) | jcmerg/urfd-ng | c199d53 |
 
 ## Deviations from the originals
+
+DMR coding (`core/Bptc.cpp`, from dmr_utils3 `bptc.py` and `rs129.py`):
+
+- Embedded LC: dmr_utils3's `encode_emblc` takes bit 24 of the LC twice where the second one is bit 25. The port takes bit 25, so that an embedded LC decodes back to itself.
+- `BptcDecodeLc` checks the RS(12,9) parity of the LC (with either mask) and fails on a mismatch; `decode_full_lc` has no check.
+- The self test of `rs129.py` names the parity `da4d5a` for its LC; the right one is `dad45a` (as the comment in `bptc.py` and real traffic have it), which the tests use.
+
+IPSC authentication (`ipsc/IpscAuth.cpp`, from RYSEN `ipsc_master.py`):
+
+- The digest is compared in constant time; Python's `==` is not.
 
 IPSC voice translator (`ipsc/IpscVoice.cpp`, from RYSEN `ipsc_voice.py`):
 
@@ -43,8 +173,29 @@ IPSC master (`ipsc/IpscMaster.cpp`, from RYSEN `ipsc_master.py` and the session 
 - NAT rebind: a re-registration with the same ID from the same IP and a new port updates the port and keeps the session. A re-registration from another IP is refused, as in RYSEN.
 - The downlink port follows the source port of every authenticated packet from the session's IP, as in `ipsc_proxy.py`, so a NAT rebind needs no new registration. A repeater whose public IP changes is refused until its old session has timed out.
 - Keep-alive, `MASTER_ALIVE_REQ`, `PEER_LIST_REQ` and `DE_REG_REQ` are honoured only from the session's IP (RYSEN checks the ID alone for alive and de-registration).
-- No proxy messages (`PRIN`/`PRCL`), no selfcare, no ACL files and no `send_config`; `allowedIds` and `allowedIps` of the configuration stand in for the ACLs. XCMP/XNL, group and private data and unknown opcodes are dropped.
+- No proxy messages (`PRIN`/`PRCL`), no selfcare, no ACL files and no `send_config`; `AllowedIds` and `AllowedIps` of the configuration stand in for the ACLs. XCMP/XNL, group and private data and unknown opcodes are dropped.
 - `Reconfigure` changes the allow lists, the timeout, the talker alias switch and the key at once; sessions that are no longer allowed are removed. A changed master ID removes every session (reason `reconfigured`), so no repeater sees two master IDs; the repeaters register again. A changed timestamp rule applies to new sessions only.
+- `Drop` ends one session on the admin's request; RYSEN has no such command.
+
+Repeater core (`core/RepeaterDmr.cpp`, `core/RepeaterClient.cpp`, from urfd-ng `DMRMMDVMProtocol.cpp` and `DMRMMDVMClient.cpp`):
+
+- Login, authentication, users, `RPTC`/`RPTO`, keep-alives and the credential store are left out; the vendor protocol does them and hands over the repeaters (`AddRepeater`, `RemoveRepeater`) and the DMRD frames (`DmrdIn`).
+- A frame is dropped unless the repeater with its repeater ID is a client at exactly the sender's address; MMDVM checks the client in each branch alone.
+- `AddRepeater` takes the place of the login: the gatekeeper's `MayLink`; a known repeater at a new address has its streams and pending calls closed and its client replaced, its slots kept (as MMDVM does on a NAT rebind); the static TGs are applied every time. `RemoveRepeater` closes the repeater's streams and pending calls first.
+- The callsign of a repeater that is not in the DMR ID database is a valid, unique one of its own (see above).
+- A radio's GPS Info LC is read here, as urfd reads it only for its own DMR protocols; then the frame goes on as in urfd.
+- `TalkerAlias = false` sends no talker alias at all, neither urfd's own nor the source's.
+- `FallbackDmrId`, `TalkerAlias` and `DynamicTimeout` are the plugin's own keys and are read again on a reload; MMDVM reads `FallbackDmrId` once.
+- The dynamic module's timeout is the plugin's own (`DynamicTimeout` of `[IPSC]`); MMDVM's is a class static shared with urfd's hotspots. urfd's dashboard still shows the time left from `[MMDVM]`'s value.
+- The queue's frames go out as DMRD records through the vendor protocol, after the clients lock, instead of datagrams to the hotspots.
+- The part of MMDVM's task after the receive (stream and pending call timeouts, link TGs, TG TTLs, dynamic modules) is `TaskDmr()`, which the vendor protocol's task calls.
+
+## Trademarks
+
+Motorola, MOTOTRBO and IP Site Connect are trademarks of Motorola Trademark
+Holdings, LLC. Hytera is a trademark of Hytera Communications Corporation
+Limited. The names only say which equipment the plugin works with. This project
+is not affiliated with, endorsed or supported by either company.
 
 ## License
 

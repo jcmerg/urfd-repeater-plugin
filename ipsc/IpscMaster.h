@@ -66,6 +66,8 @@ public:
     Clock NextDeadline() const;                   // +inf when idle
     std::vector<const SIpscSession *> Sessions() const;
     void Reconfigure(const SIpscMasterConfig &cfg);   // drops sessions that are no longer allowed
+    // ends a session (Removed with why); the repeater registers again on its own. False if there is none
+    bool Drop(uint32_t peerId, const char *why);
 
 private:
     void OnRegReq(const uint8_t *p, size_t n, const SAddr &from, Clock now);
