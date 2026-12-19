@@ -1,0 +1,617 @@
+// Hytera voice translator: media <-> DMRD, call boundary, late entry, synthesized terminator
+//
+// Ports of RYSEN tests/test_hytera_inbound.py (RYSEN 4af599c, GPLv3),
+// Copyright (C) 2026 Shane Daley, M0VUB <shane@freestar.network>
+//
+// Not ported: the four midstream_join_* tests (urfd has no late-join signal), and the SMS/data tests
+// pd685g_hsms_34_block_is_translated_not_dumped, private_sms_hello_maps_csbk_header_and_blocks,
+// second_sms_from_same_radios_gets_a_new_stream, private_sms_long_grows_data_blocks and
+// sms_round_trip_keeps_captured_slot_types (SMS and data are a non-goal). voice_without_header_is_dropped
+// becomes voice_without_header_opens_late_entry_stream; the group-only gate of encode_group is not ported.
+#include <array>
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <string>
+
+#include "core/Bptc.h"
+#include "core/Dmrd.h"
+#include "hytera/HyteraConst.h"
+#include "hytera/HyteraVoice.h"
+#include "tests/check.h"
+#include "tests/hex.h"
+
+using namespace RPT_NS;
+
+namespace
+{
+
+// captures from RYSEN tests/test_hytera_inbound.py TS1_FIXTURES and TS2_HEADER (4af599c), unchanged
+const char *const TS1_HEADER =
+    "5a5a5a5a1c0000004100050101000000111111111111000040990103b8091805"
+    "28358067c1b26d4457ff5dd7def510328804803e2094c143038c005bb8090100"
+    "eb0000001fd72300";
+const char *const TS1_C =
+    "5a5a5a5a1f000000410005010100000011117777111100004052a9cd1080a780"
+    "6c49adc6c4c8e732fd55f77d765f8ccf5b3cc8bd32c4cfe63d8c005b10800100"
+    "eb0000001fd72300";
+const char *const TS1_D =
+    "5a5a5a5a20000000410005010100000011118888111100004034c8bf54e4cbe6"
+    "3f88cf5981a9e176a030c030145969c0c05eadeb30876ac0566d000c54e40100"
+    "eb0000001fd72300";
+const char *const TS1_E =
+    "5a5a5a5a21000000410005010100000011119999111100004076adeb30876ac05"
+    "66dfb0c87adc130c07030f040676d680c668ff9348448c4753d000e30870100"
+    "eb0000001fd72300";
+const char *const TS1_F =
+    "5a5a5a5a2200000041000501010000001111aaaa1111000040768ef934844ac4"
+    "473df91d86afe116b171817246273d5b0843afd936a47bc6433d002e34840100"
+    "eb0000001fd72300";
+const char *const TS1_HYTERA_SYNC =
+    "5a5a5a5a0000000042000501010000001111eeee111111114054000000000000"
+    "00000000eb002300d7001f00d45513103456131094561310ffffef082b8f0100"
+    "eb0000001fd72300";
+const char *const TS1_A =
+    "5a5a5a5a2300000041000501010000001111bbbb111100004011e8b952817361"
+    "2a00b96b81e861529350423271e000736b2ae8b9528173612a00006b52810100"
+    "eb0000001fd72300";
+const char *const TS1_B =
+    "5a5a5a5a2400000041000501010000001111cccc111100004013e8b952817361"
+    "2a00b96b81e86152a21d429121ce00736b2ae8b9528173612a00006b52810100"
+    "eb0000001fd72300";
+const char *const TS1_TERM =
+    "5a5a5a5a250000004300050101000000111122221111000040996e036c09a805"
+    "5035f06761b2ad4457ff5dd7d9f50467b007e0396098c14b039500686c090100"
+    "eb0000001fd72300";
+const char *const TS2_HEADER =
+    "5a5a5a5a16000000410005010200000022221111111100004099c30fde09b405"
+    "7820100741bb6dc457ff5dd7def5a432d007e039611c005783900028de090100"
+    "2e0900001fd72300";
+
+constexpr uint32_t TEST_STREAM = 0x01020304;
+constexpr uint32_t PEER_ID = 123456;
+
+CHyteraVoice Inbound()
+{
+    return CHyteraVoice(PEER_ID, [] { return TEST_STREAM; });
+}
+
+// a stream factory that hands out 1, 2, 3, ... so that a new stream shows as a new id
+CHyteraVoice CountingInbound()
+{
+    auto next = std::make_shared<uint32_t>(0);
+    return CHyteraVoice(PEER_ID, [next] { return ++*next; });
+}
+
+CHyteraVoice::STranslated Tr(CHyteraVoice &v, const Bytes &b)
+{
+    return v.Translate(b.data(), b.size());
+}
+
+uint8_t Flags(const SDmrd &d)
+{
+    return BuildDmrd(d)[15];
+}
+
+Bytes WithSeq(const char *hex, uint8_t seq)
+{
+    Bytes b = FromHex(hex);
+    b[MEDIA_SEQUENCE_OFFSET] = seq;
+    return b;
+}
+
+const std::array<uint8_t, 33> &Payload()
+{
+    static const std::array<uint8_t, 33> p = [] {
+        std::array<uint8_t, 33> a{};
+        for (size_t i = 0; i < a.size(); i++)
+            a[i] = uint8_t(i);
+        return a;
+    }();
+    return p;
+}
+
+// RYSEN's dmrd() helper with the test IDs: rptr 123456
+SDmrd Dmrd(uint8_t flags, uint32_t stream = 0x10203040, uint32_t src = 1234567, uint32_t dst = 9001, uint8_t seq = 1)
+{
+    Bytes raw = FromHex("444d5244");
+    raw.push_back(seq);
+    for (int s = 16; s >= 0; s -= 8) raw.push_back(uint8_t(src >> s));
+    for (int s = 16; s >= 0; s -= 8) raw.push_back(uint8_t(dst >> s));
+    for (int s = 24; s >= 0; s -= 8) raw.push_back(uint8_t(PEER_ID >> s));
+    raw.push_back(flags);
+    for (int s = 24; s >= 0; s -= 8) raw.push_back(uint8_t(stream >> s));
+    raw.insert(raw.end(), Payload().begin(), Payload().end());
+    raw.push_back(0);
+    raw.push_back(0);
+    SDmrd d;
+    ParseDmrd(raw.data(), raw.size(), d);
+    return d;
+}
+
+Bytes Slice(const Bytes &b, size_t from, size_t to)
+{
+    return Bytes(b.begin() + from, b.begin() + to);
+}
+
+Bytes WireId(uint32_t id)
+{
+    const uint32_t v = id << 8;
+    return Bytes{uint8_t(v), uint8_t(v >> 8), uint8_t(v >> 16), uint8_t(v >> 24)};
+}
+
+Bytes ToBytes(const std::array<uint8_t, 33> &a)
+{
+    return Bytes(a.begin(), a.end());
+}
+
+} // namespace
+
+// ---- inbound ----
+
+TEST(hytera_captured_ts1_header_to_dmrd)
+{
+    auto v = Inbound();
+    auto r = Tr(v, FromHex(TS1_HEADER));
+    CHECK(r.dmrd.has_value());
+    CHECK(r.drop == CHyteraVoice::EDrop::NONE);
+    // value from the capture TS1_FIXTURES['header'], RYSEN tests/test_hytera_inbound.py (4af599c)
+    CHECK_EQ(r.dmrd->src, 2348831u);
+    // value from the capture TS1_FIXTURES['header'], RYSEN tests/test_hytera_inbound.py (4af599c)
+    CHECK_EQ(r.dmrd->dst, 235u);
+    CHECK_EQ(r.dmrd->rptr, PEER_ID);
+    CHECK_EQ(Flags(*r.dmrd), 0x21);
+    CHECK_EQ(r.dmrd->streamId, TEST_STREAM);
+    // value from the capture TS1_FIXTURES['header'], RYSEN tests/test_hytera_inbound.py (4af599c)
+    CHECK_EQ(ToBytes(r.dmrd->payload),
+             FromHex("030109b8051835286780b2c1446dff57d75df5de321004883e80942043c18c035b"));
+    CHECK_EQ(r.dmrd->ber, 0);
+}
+
+TEST(hytera_captured_voice_cycle_and_terminator_flags)
+{
+    auto v = Inbound();
+    CHECK(Tr(v, FromHex(TS1_HEADER)).dmrd.has_value());
+    const struct { const char *hex; uint8_t flags; } before[] = {{TS1_C, 0x10}, {TS1_D, 0x01}, {TS1_E, 0x02}, {TS1_F, 0x03}};
+    for (const auto &c : before)
+    {
+        auto r = Tr(v, FromHex(c.hex));
+        CHECK(r.dmrd.has_value());
+        if (r.dmrd)
+            CHECK_EQ(Flags(*r.dmrd), c.flags);
+    }
+    auto sync = Tr(v, FromHex(TS1_HYTERA_SYNC));
+    CHECK(!sync.dmrd);
+    CHECK(sync.drop == CHyteraVoice::EDrop::CONTROL);
+    const struct { const char *hex; uint8_t flags; } after[] = {{TS1_A, 0x04}, {TS1_B, 0x05}, {TS1_TERM, 0x22}};
+    for (const auto &c : after)
+    {
+        auto r = Tr(v, FromHex(c.hex));
+        CHECK(r.dmrd.has_value());
+        if (r.dmrd)
+            CHECK_EQ(Flags(*r.dmrd), c.flags);
+    }
+    // the terminator closed the stream: a second one has none
+    auto again = Tr(v, WithSeq(TS1_TERM, 0x26));
+    CHECK(!again.dmrd);
+    CHECK(again.drop == CHyteraVoice::EDrop::NO_STREAM);
+}
+
+TEST(hytera_captured_ts2_header_sets_slot_flag)
+{
+    auto v = Inbound();
+    auto r = Tr(v, FromHex(TS2_HEADER));
+    CHECK(r.dmrd.has_value());
+    CHECK_EQ(Flags(*r.dmrd), 0xa1);
+    // value from the capture TS2_HEADER, RYSEN tests/test_hytera_inbound.py (4af599c)
+    CHECK_EQ(r.dmrd->dst, 2350u);
+}
+
+TEST(hytera_duplicate_wire_sequence_is_dropped)
+{
+    auto v = Inbound();
+    const Bytes p = FromHex(TS1_HEADER);
+    CHECK(Tr(v, p).dmrd.has_value());
+    auto r = Tr(v, p);
+    CHECK(!r.dmrd);
+    CHECK(r.drop == CHyteraVoice::EDrop::DUPLICATE);
+}
+
+TEST(hytera_private_call_sets_unit_flag)
+{
+    auto v = Inbound();
+    Bytes p = FromHex(TS1_HEADER);
+    p[MEDIA_CALL_TYPE_OFFSET] = CALL_PRIVATE;
+    auto r = Tr(v, p);
+    CHECK(r.dmrd.has_value());
+    CHECK_EQ(Flags(*r.dmrd), 0x61);
+}
+
+TEST(hytera_unknown_length_is_gated)
+{
+    auto v = Inbound();
+    const Bytes p(103, 0);   // RYSEN's unknown length
+    auto r = Tr(v, p);
+    CHECK(!r.dmrd);
+    CHECK(r.drop == CHyteraVoice::EDrop::BAD_LENGTH);
+}
+
+TEST(hytera_unknown_call_type_and_slot_are_dropped)
+{
+    auto v = Inbound();
+    Bytes call = FromHex(TS1_HEADER);
+    call[MEDIA_CALL_TYPE_OFFSET] = 0x07;
+    CHECK(Tr(v, call).drop == CHyteraVoice::EDrop::UNKNOWN_CALL_TYPE);
+    Bytes ts = FromHex(TS1_HEADER);
+    ts[MEDIA_TIMESLOT_OFFSET] = 0x33;
+    CHECK(Tr(v, ts).drop == CHyteraVoice::EDrop::UNKNOWN_SLOT);
+    Bytes slot = FromHex(TS1_HEADER);
+    slot[MEDIA_SLOT_TYPE_OFFSET] = 0x12;
+    CHECK(Tr(v, slot).drop == CHyteraVoice::EDrop::UNKNOWN_SLOT);
+    Bytes wake = FromHex(TS1_HEADER);
+    wake[MEDIA_SLOT_TYPE_OFFSET] = 0xdd;
+    wake[MEDIA_SLOT_TYPE_OFFSET + 1] = 0xdd;
+    CHECK(Tr(v, wake).drop == CHyteraVoice::EDrop::CONTROL);
+    // none of them touched the slot: the header still opens the stream
+    CHECK(Tr(v, FromHex(TS1_HEADER)).dmrd.has_value());
+}
+
+TEST(hytera_zero_stream_id_is_refused)
+{
+    CHyteraVoice v(PEER_ID, [] { return 0u; });
+    auto r = Tr(v, FromHex(TS1_HEADER));
+    CHECK(!r.dmrd);
+    CHECK(r.drop == CHyteraVoice::EDrop::NO_STREAM_ID);
+}
+
+TEST(hytera_payload_conversion_requires_exact_length)
+{
+    const Bytes short33(33, 0);
+    CHECK(!HyteraPayloadToDmrd(short33.data(), short33.size()));
+    Bytes seq(34);
+    for (size_t i = 0; i < seq.size(); i++)
+        seq[i] = uint8_t(i);
+    auto c = HyteraPayloadToDmrd(seq.data(), seq.size());
+    CHECK(c.has_value());
+    CHECK_EQ(Bytes(c->begin(), c->begin() + 6), (Bytes{0x01, 0x00, 0x03, 0x02, 0x05, 0x04}));
+}
+
+TEST(hytera_oracle_uplink_rssi_stays_zero)
+{
+    auto v = Inbound();
+    const Bytes p = FromHex(TS1_HEADER);
+    auto r = Tr(v, p);
+    // value from the capture TS1_FIXTURES['header'], RYSEN tests/test_hytera_inbound.py (4af599c)
+    CHECK_EQ(HyteraUplinkRssi(p.data(), p.size()), 0);
+    CHECK_EQ(r.dmrd->ber, 0);
+    CHECK_EQ(r.dmrd->rssi, 0);
+}
+
+TEST(hytera_non_zero_uplink_quality_byte_is_dmrd_rssi)
+{
+    auto v = Inbound();
+    CHECK(Tr(v, FromHex(TS1_HEADER)).dmrd.has_value());
+    Bytes voice = FromHex(TS1_C);
+    voice[MEDIA_PAYLOAD_OFFSET + 32] = 87;
+    auto r = Tr(v, voice);
+    CHECK(r.dmrd.has_value());
+    CHECK_EQ(r.dmrd->ber, 0);
+    CHECK_EQ(r.dmrd->rssi, 87);
+}
+
+TEST(hytera_voice_without_header_opens_late_entry_stream)
+{
+    auto v = Inbound();
+    auto r = Tr(v, FromHex(TS1_C));
+    CHECK(r.dmrd.has_value());
+    CHECK_EQ(Flags(*r.dmrd), 0x10);
+    CHECK_EQ(r.dmrd->streamId, TEST_STREAM);
+}
+
+TEST(hytera_repeated_header_keeps_stream)
+{
+    auto v = CountingInbound();
+    auto a = Tr(v, FromHex(TS1_HEADER));
+    auto b = Tr(v, WithSeq(TS1_HEADER, 0x1d));
+    CHECK(a.dmrd && b.dmrd);
+    CHECK_EQ(a.dmrd->streamId, b.dmrd->streamId);
+}
+
+TEST(hytera_second_over_of_same_radio_is_new_stream)
+{
+    auto v = CountingInbound();
+    auto h1 = Tr(v, FromHex(TS1_HEADER));
+    auto c = Tr(v, FromHex(TS1_C));
+    auto h2 = Tr(v, WithSeq(TS1_HEADER, 0x1c + 5));
+    CHECK(h1.dmrd && c.dmrd && h2.dmrd);
+    CHECK_EQ(h1.dmrd->streamId, c.dmrd->streamId);
+    CHECK(h2.dmrd->streamId != h1.dmrd->streamId);
+}
+
+TEST(hytera_wire_seq_jump_starts_new_stream)
+{
+    auto v = CountingInbound();
+    auto h = Tr(v, FromHex(TS1_HEADER));
+    auto c = Tr(v, FromHex(TS1_C));
+    auto d = Tr(v, WithSeq(TS1_D, 0x1f + 60));
+    CHECK(h.dmrd && c.dmrd && d.dmrd);
+    CHECK_EQ(h.dmrd->streamId, c.dmrd->streamId);
+    CHECK(d.dmrd->streamId != c.dmrd->streamId);
+}
+
+TEST(hytera_older_wire_seq_starts_new_stream)
+{
+    // a packet one older than the last shows as a step of 255
+    auto v = CountingInbound();
+    auto h = Tr(v, FromHex(TS1_HEADER));
+    auto c = Tr(v, FromHex(TS1_C));
+    auto d = Tr(v, WithSeq(TS1_D, 0x1f - 1));
+    CHECK(h.dmrd && c.dmrd && d.dmrd);
+    CHECK(d.dmrd->streamId != c.dmrd->streamId);
+}
+
+TEST(hytera_wire_seq_wrap_continues)
+{
+    auto v = CountingInbound();
+    auto h = Tr(v, WithSeq(TS1_HEADER, 0xfe));
+    auto c = Tr(v, WithSeq(TS1_C, 0xff));
+    auto d = Tr(v, WithSeq(TS1_D, 0x00));
+    CHECK(h.dmrd && c.dmrd && d.dmrd);
+    CHECK_EQ(c.dmrd->streamId, h.dmrd->streamId);
+    CHECK_EQ(d.dmrd->streamId, h.dmrd->streamId);
+}
+
+TEST(hytera_data_slots_give_no_dmrd)
+{
+    auto v = Inbound();
+    for (const char *f : {"sms_private_hello_ts1.hex", "sms_private_long_ts1.hex", "sms_private_pd685g_34_ts2.hex"})
+    {
+        const auto lines = ReadHexLines(std::string("tests/vectors/hytera/") + f);
+        CHECK(!lines.empty());
+        for (const auto &p : lines)
+        {
+            auto r = Tr(v, p);
+            CHECK(!r.dmrd);
+            CHECK(r.drop == CHyteraVoice::EDrop::DATA);
+        }
+    }
+    CHECK(Tr(v, FromHex(TS1_HEADER)).dmrd.has_value());
+}
+
+TEST(hytera_dmrd_seq_is_one_running_counter)
+{
+    auto v = Inbound();
+    auto a = Tr(v, FromHex(TS1_HEADER));
+    auto b = Tr(v, FromHex(TS2_HEADER));
+    auto c = Tr(v, FromHex(TS1_C));
+    CHECK(a.dmrd && b.dmrd && c.dmrd);
+    CHECK_EQ(a.dmrd->seq, 0);
+    CHECK_EQ(b.dmrd->seq, 1);
+    CHECK_EQ(c.dmrd->seq, 2);
+}
+
+// ---- outbound ----
+
+TEST(hytera_header_carries_voice_lc_to_rd985)
+{
+    CHyteraVoice v(PEER_ID);
+    auto e = v.Encode(Dmrd(0xa1, 0x10203040, 1234567, 9002));
+    CHECK(e.has_value());
+    CHECK_EQ(e->ts, 2);
+    CHECK(!e->paced);
+    CHECK_EQ(e->packet.size(), MEDIA_MIN_LEN);
+    CHECK_EQ(Slice(e->packet, 0, 26), FromHex("00000000000000000100050102000000" "22221111111100001000"));
+    auto wire = DmrdPayloadToHytera(Payload().data(), Payload().size());
+    CHECK_EQ(Slice(e->packet, 26, 60), Bytes(wire->begin(), wire->end()));
+    CHECK_EQ(Slice(e->packet, 63, 67), WireId(9002));
+}
+
+TEST(hytera_voice_and_terminator_use_outbound_packet_types)
+{
+    CHyteraVoice v(PEER_ID);
+    CHECK(v.Encode(Dmrd(0x21)).has_value());
+    auto voice = v.Encode(Dmrd(0x02));
+    CHECK(voice.has_value());
+    CHECK_EQ(voice->ts, 1);
+    CHECK(voice->paced);
+    const Bytes &p = voice->packet;
+    CHECK_EQ(p[4], 1);
+    CHECK_EQ(p[8], 0x01);
+    CHECK_EQ(Slice(p, 0, 4), FromHex("5a5a5a5a"));
+    CHECK_EQ(Slice(p, 18, 20), FromHex("9999"));
+    CHECK_EQ(Slice(p, 20, 26), FromHex("111100001000"));
+    auto back = HyteraPayloadToDmrd(p.data() + MEDIA_PAYLOAD_OFFSET, MEDIA_PAYLOAD_LEN);
+    CHECK(back && *back == Payload());
+
+    auto term = v.Encode(Dmrd(0x22));
+    CHECK(term.has_value());
+    CHECK(term->paced);
+    const Bytes &t = term->packet;
+    CHECK_EQ(t[4], 2);
+    CHECK_EQ(t[8], 0x03);
+    CHECK_EQ(Slice(t, 0, 4), FromHex("5a5a5a5a"));
+    CHECK_EQ(Slice(t, 18, 20), FromHex("2222"));
+    CHECK_EQ(Slice(t, 20, 26), Bytes(6, 0));
+    CHECK(!v.OutStreamOpen(1));
+}
+
+TEST(hytera_ts2_header_layout)
+{
+    CHyteraVoice v(PEER_ID);
+    auto e = v.Encode(Dmrd(0xa1, 0x10203040, 1234567, 9002));
+    CHECK(e.has_value());
+    CHECK_EQ(e->ts, 2);
+    CHECK_EQ(e->packet[8], 0x01);
+    CHECK_EQ(e->packet[12], 2);
+    CHECK_EQ(Slice(e->packet, 16, 18), FromHex("2222"));
+    CHECK_EQ(Slice(e->packet, 63, 67), WireId(9002));
+}
+
+TEST(hytera_private_call_uses_captured_private_marker)
+{
+    CHyteraVoice v(PEER_ID);
+    auto h = v.Encode(Dmrd(0xe1, 0x12345678, 9990, 1234567));
+    CHECK(h.has_value());
+    CHECK_EQ(h->ts, 2);
+    CHECK(!h->paced);
+    CHECK_EQ(h->packet[MEDIA_CALL_TYPE_OFFSET], 0x00);
+    CHECK_EQ(Slice(h->packet, 63, 67), WireId(1234567));
+    CHECK_EQ(Slice(h->packet, 67, 71), WireId(9990));
+    auto voice = v.Encode(Dmrd(0xc2, 0x12345678, 9990, 1234567));
+    CHECK(voice.has_value());
+    CHECK(voice->paced);
+    CHECK_EQ(voice->packet[MEDIA_CALL_TYPE_OFFSET], 0x00);
+}
+
+TEST(hytera_voice_cycle_uses_captured_envelope_prefixes)
+{
+    CHyteraVoice v(PEER_ID);
+    auto h = v.Encode(Dmrd(0x21));
+    CHECK_EQ(Slice(h->packet, 0, 4), Bytes(4, 0));
+    CHECK_EQ(Slice(h->packet, 18, 20), FromHex("1111"));
+    auto sync = v.Encode(Dmrd(0x10));
+    CHECK_EQ(Slice(sync->packet, 0, 4), FromHex("5a5a5a5a"));
+    CHECK_EQ(Slice(sync->packet, 18, 20), FromHex("7777"));
+    auto e = v.Encode(Dmrd(0x04));
+    CHECK_EQ(Slice(e->packet, 0, 4), FromHex("eeee1111"));
+    CHECK_EQ(Slice(e->packet, 18, 20), FromHex("bbbb"));
+    auto ongoing = v.Encode(Dmrd(0x02));
+    CHECK(ongoing->paced);
+    CHECK_EQ(Slice(ongoing->packet, 0, 4), FromHex("5a5a5a5a"));
+    CHECK_EQ(Slice(ongoing->packet, 18, 20), FromHex("9999"));
+}
+
+TEST(hytera_outbound_burst_phase_matches_ipsc2_downlink)
+{
+    CHyteraVoice v(PEER_ID);
+    const uint32_t stream = 0x50607080;
+    v.Encode(Dmrd(0x21, stream));
+    const struct { uint8_t flags; const char *slot; const char *prefix; } expected[] = {
+        {0x10, "7777", "5a5a5a5a"}, {0x01, "8888", "5a5a5a5a"}, {0x02, "9999", "5a5a5a5a"},
+        {0x03, "aaaa", "5a5a5a5a"}, {0x04, "bbbb", "eeee1111"}, {0x05, "cccc", "5a5a5a5a"},
+    };
+    for (const auto &x : expected)
+    {
+        auto e = v.Encode(Dmrd(x.flags, stream));
+        CHECK(e.has_value());
+        if (!e)
+            continue;
+        CHECK_EQ(Slice(e->packet, 18, 20), FromHex(x.slot));
+        CHECK_EQ(Slice(e->packet, 0, 4), FromHex(x.prefix));
+    }
+}
+
+TEST(hytera_headerless_and_replaced_streams_get_call_start)
+{
+    CHyteraVoice v(PEER_ID);
+    auto first = v.Encode(Dmrd(0x02, 0x01010101, 1234567, 9001));
+    CHECK(first.has_value());
+    CHECK(!first->paced);
+    CHECK_EQ(first->packet[8], 0x02);
+    CHECK_EQ(Slice(first->packet, 0, 4), FromHex("5a5a5a5a"));
+    CHECK_EQ(Slice(first->packet, 18, 20), FromHex("eeee"));
+    CHECK_EQ(Slice(first->packet, 22, 26), FromHex("11110000"));
+    // dst 9001 (00 23 29) and src 1234567 (12 d6 87), each byte followed by 00
+    CHECK_EQ(Slice(first->packet, 26, 44), FromHex("000000000000" "000023002900" "1200d6008700"));
+
+    auto voice = v.Encode(Dmrd(0x03, 0x01010101));
+    CHECK(voice.has_value());
+    CHECK(voice->paced);
+    CHECK_EQ(voice->packet[8], 0x01);
+    CHECK_EQ(Slice(voice->packet, 0, 4), FromHex("5a5a5a5a"));
+
+    auto replacement = v.Encode(Dmrd(0x04, 0x02020202));
+    CHECK(replacement.has_value());
+    CHECK(!replacement->paced);
+    CHECK_EQ(replacement->packet[4], 0);
+    CHECK_EQ(replacement->packet[8], 0x02);
+}
+
+TEST(hytera_unknown_voice_subtype_cannot_replace_active_stream)
+{
+    CHyteraVoice v(PEER_ID);
+    CHECK(!v.Encode(Dmrd(0x1f, 0x09090909)));
+    auto valid = v.Encode(Dmrd(0x10, 0x01010101));
+    CHECK(valid.has_value());
+    CHECK_EQ(Slice(valid->packet, 18, 20), FromHex("eeee"));
+}
+
+TEST(hytera_payload_round_trip_and_quality_byte)
+{
+    auto wire = DmrdPayloadToHytera(Payload().data(), Payload().size(), 0x58);
+    CHECK(wire.has_value());
+    CHECK_EQ((*wire)[32], 0x58);
+    auto back = HyteraPayloadToDmrd(wire->data(), wire->size());
+    CHECK(back && *back == Payload());
+    const Bytes short32(32, 0);
+    CHECK(!DmrdPayloadToHytera(short32.data(), short32.size()));
+}
+
+TEST(hytera_synthesize_term_after_voice)
+{
+    CHyteraVoice v(PEER_ID);
+    CHECK(v.Encode(Dmrd(0x21)).has_value());
+    CHECK(v.Encode(Dmrd(0x10)).has_value());
+    CHECK(v.Encode(Dmrd(0x01)).has_value());
+    CHECK(v.OutStreamOpen(1));
+    auto t = v.SynthesizeTerm(1);
+    CHECK(t.has_value());
+    CHECK_EQ(t->ts, 1);
+    CHECK(t->paced);
+    CHECK_EQ(t->packet[8], 0x03);
+    CHECK_EQ(Slice(t->packet, 18, 20), FromHex("2222"));
+    CHECK_EQ(Slice(t->packet, 20, 26), Bytes(6, 0));
+    CHECK_EQ(t->packet[MEDIA_CALL_TYPE_OFFSET], CALL_GROUP);
+    auto burst = HyteraPayloadToDmrd(t->packet.data() + MEDIA_PAYLOAD_OFFSET, MEDIA_PAYLOAD_LEN);
+    CHECK(burst.has_value());
+    std::array<uint8_t, 9> lc{};
+    CHECK(BptcDecodeLc(burst->data(), lc));
+    // FLCO group, then dst 9001 and src 1234567
+    CHECK_EQ(Bytes(lc.begin(), lc.end()), FromHex("000000002329" "12d687"));
+    CHECK(!v.OutStreamOpen(1));
+    CHECK(!v.SynthesizeTerm(1));
+}
+
+TEST(hytera_synthesize_term_private_call)
+{
+    CHyteraVoice v(PEER_ID);
+    CHECK(v.Encode(Dmrd(0xe1, 0x12345678, 9990, 1234567)).has_value());
+    auto t = v.SynthesizeTerm(2);
+    CHECK(t.has_value());
+    CHECK_EQ(t->packet[MEDIA_CALL_TYPE_OFFSET], CALL_PRIVATE);
+    auto burst = HyteraPayloadToDmrd(t->packet.data() + MEDIA_PAYLOAD_OFFSET, MEDIA_PAYLOAD_LEN);
+    std::array<uint8_t, 9> lc{};
+    CHECK(BptcDecodeLc(burst->data(), lc));
+    // FLCO private, dst 1234567, src 9990
+    CHECK_EQ(Bytes(lc.begin(), lc.end()), FromHex("03000012d687" "002706"));
+    CHECK(!v.SynthesizeTerm(1));
+}
+
+TEST(hytera_data_dmrd_not_encoded)
+{
+    CHyteraVoice v(PEER_ID);
+    CHECK(!v.Encode(Dmrd(0x63)));
+    CHECK(!v.OutStreamOpen(1));
+}
+
+TEST(hytera_reset_clears_both_directions)
+{
+    auto v = Inbound();
+    CHECK(Tr(v, FromHex(TS1_HEADER)).dmrd.has_value());
+    CHECK(v.Encode(Dmrd(0x21)).has_value());
+    v.Reset();
+    CHECK(!v.OutStreamOpen(1));
+    // the same wire seq is no duplicate after a reset, and the DMRD seq starts again at 0
+    auto r = Tr(v, FromHex(TS1_HEADER));
+    CHECK(r.dmrd.has_value());
+    CHECK_EQ(r.dmrd->seq, 0);
+}
+
+TEST(hytera_set_peer_id_is_dmrd_rptr)
+{
+    auto v = Inbound();
+    v.SetPeerId(123457);
+    auto r = Tr(v, FromHex(TS1_HEADER));
+    CHECK(r.dmrd.has_value());
+    CHECK_EQ(r.dmrd->rptr, 123457u);
+}
