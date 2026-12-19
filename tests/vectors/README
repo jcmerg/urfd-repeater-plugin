@@ -1,0 +1,7 @@
+Test vectors for the host tests (make check).
+
+Source: https://github.com/n0mjs710/ipsc2hbp, directory tests/, commit b85edda,
+the *.txt files copied unchanged. Licence of the source: GNU GPLv3.
+
+Line format of the IPSC files: <ts> <burst_type_decimal> <hex of the IPSC packet>
+parity_in_dmrd.txt holds DMRD packets as hex.
