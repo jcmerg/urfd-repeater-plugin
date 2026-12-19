@@ -206,7 +206,9 @@ void CIpscProtocol::Task(void)
 
 	// as long as urfd's streams allow, and no longer than the master's next deadline
 	// (a keep-alive timeout, the next 60 ms voice burst to a repeater)
-	int wait = WaitTime();
+	// at least 1 ms, so a deadline that is due does not spin the loop; a floor of 5 ms sent a 60 ms burst
+	// up to 5 ms late, a jitter of its own on the wire
+	int wait = std::max(WaitTime(), 1);
 	{
 		std::lock_guard<std::mutex> lock(m_MasterMutex);
 		const Clock next = m_Master->NextDeadline();
@@ -214,10 +216,9 @@ void CIpscProtocol::Task(void)
 		{
 			const double ms = std::ceil((next - Now()) * 1000.0);
 			if (ms < wait)
-				wait = int(std::max(ms, 0.0));
+				wait = int(std::max(ms, 1.0));
 		}
 	}
-	wait = std::max(wait, 5);
 
 	CBuffer Buffer;
 	CIp Ip;

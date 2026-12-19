@@ -212,9 +212,15 @@ int DmrdVoicePosition(uint8_t frameType, uint8_t dtype)
 
 }   // namespace
 
+// deviation from ipsc_voice.py: a slot sent late by less than a slot keeps the cadence, the next one is due
+// 60 ms after the due time of this one. RYSEN counts 60 ms from every late callback, so the lateness of each
+// one (the reactor's, here the protocol thread's wake-up, a millisecond or two) adds up: the wire ran at some
+// 62 ms a burst, slower than a real-time source, and a long call lost whole superframes to the delivery
+// backlog bound. After a stall of a slot or more it still counts from now, never sending overdue slots back
+// to back.
 Clock PacedNextDeadline(Clock previous, Clock now)
 {
-    if (now > previous)
+    if (now >= previous + SLOT_INTERVAL_S)
         return now + SLOT_INTERVAL_S;
     return previous + SLOT_INTERVAL_S;
 }

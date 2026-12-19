@@ -161,9 +161,11 @@ std::array<uint8_t, 19> SilenceIpsc()
 
 // ---- test_ipsc_outbound.py ----
 
+// deviation from ipsc_voice.py: a callback late by less than a slot keeps the cadence (RYSEN: 1.005 -> 1.065)
 TEST(paced_deadline_does_not_accumulate_callback_cost)
 {
-    CHECK(Near(PacedNextDeadline(1.000, 1.005), 1.065));
+    CHECK(Near(PacedNextDeadline(1.000, 1.005), 1.060));
+    CHECK(Near(PacedNextDeadline(1.000, 1.059), 1.060));
     CHECK(Near(PacedNextDeadline(1.000, 1.119), 1.179));
     CHECK(Near(PacedNextDeadline(1.000, 1.121), 1.181));
 }
@@ -674,6 +676,37 @@ TEST(pacer_waits_one_slot_for_a_late_burst)
         CHECK_EQ(p[GV_BURST_TYPE_OFF], SLOT2_VOICE);
         CHECK_EQ(p.size(), sizes[i - 1]);
         CHECK(!std::equal(silence.begin(), silence.end(), p.begin() + 33));
+    }
+}
+
+// deviation from ipsc_voice.py (urfd e2e, a 40 s call lost 15 bursts): polls that wake 2 ms after each due
+// time keep the 60 ms cadence, so a real-time source never fills the backlog and no burst is lost
+TEST(pacer_keeps_cadence_with_late_polls)
+{
+    CIpscVoice tr(MASTER_ID);
+    SSent sent;
+    sent.Attach(tr);
+    tr.HandleOutbound(PktGenHead(SRC, DST, PEER, 1, false), 0.0);
+    const int n = 600;   // 36 s
+    int fed = 0;
+    for (Clock t = 0.0; t < n * 0.060 + 1.0; t += 0.001)
+    {
+        while (fed < n && fed * 0.060 <= t + 1e-9)
+        {
+            tr.HandleOutbound(VoiceDmrd(fed % 6, uint8_t(fed)), fed * 0.060);
+            fed++;
+        }
+        const Clock due = tr.NextDeadline();
+        if (!std::isinf(due) && t >= due + 0.002 - 1e-9)
+            tr.Poll(t);
+    }
+    // HEAD, the n bursts; then, as the source stops without a terminator, silence and the synthesized TERM
+    CHECK(sent.pkts.size() > size_t(1 + n));
+    const auto silence = SilenceIpsc();
+    for (size_t i = 1; i <= size_t(n) && i < sent.pkts.size(); i++)
+    {
+        CHECK_EQ(sent.pkts[i][GV_BURST_TYPE_OFF], SLOT2_VOICE);
+        CHECK(!std::equal(silence.begin(), silence.end(), sent.pkts[i].begin() + 33));
     }
 }
 
