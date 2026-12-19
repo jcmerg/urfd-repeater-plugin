@@ -680,9 +680,10 @@ TEST(vectors_lateentry_synclost)
         CHECK(voice > 15);
         CHECK(dmrds >= voice);
 
-        // late entry: the headers are missed; the stream starts at the first burst E whose control byte is
-        // exactly 0x16 (RYSEN's rule), and from there on every voice burst yields a voice DMRD. In the synclost
-        // capture every burst E has the LC error bit (0x80) set, so RYSEN never enters that call late.
+        // late entry: the headers are missed; the stream starts at the first burst E that carries the voice LC
+        // (ipsc2hbp's rule: embedded LC flag 0x10 set, LC error flag 0x80 clear, FLCO of the LC repeat 0), and
+        // from there on every voice burst yields a voice DMRD. In the synclost capture every burst E has the LC
+        // error flag set, so that call is never entered late.
         CIpscVoice late(MASTER_ID);
         bool started = false;
         size_t lateVoice = 0;
@@ -693,7 +694,7 @@ TEST(vectors_lateentry_synclost)
             auto d = late.Translate(l.raw.data(), l.raw.size(), uint8_t(l.ts), uint8_t(l.burst), false, Get32(&l.raw[1]));
             if (!IsVoiceBurst(l.burst) || l.raw.size() < GV_VOICE_LEN)
                 continue;
-            if (!started && l.raw[32] == 0x16)
+            if (!started && l.raw.size() > 56 && (l.raw[32] & 0x10) && !(l.raw[32] & 0x80) && l.raw[56] == 0x00)
                 started = true;
             CHECK_EQ(d.has_value(), started);
             if (d)
@@ -855,5 +856,454 @@ TEST(outbound_carries_dmrd_embedded_lc)
             std::copy(p.begin() + 52, p.begin() + 56, f.begin());
             CHECK(f == (alias ? frags[pos - 1] : voiceFrags[pos - 1]));
         }
+    }
+}
+
+// ---- call boundary, identity and late entry as ipsc2hbp translator.py (deviation from ipsc_voice.py) ----
+
+namespace
+{
+const uint32_t ALIAS_SRC = 0x414243;   // alias bytes in the header of a talker alias superframe
+const uint32_t ALIAS_DST = 0x444546;
+
+struct SPkt
+{
+    uint8_t callSeq = 0x42;
+    uint32_t rtp = 1000;
+    bool priv = false;
+    uint32_t src = SRC, dst = DST;
+    int ctrl = -1;     // control byte override
+    int flco = -1;     // FLCO of the LC repeat in burst E
+    const std::array<std::array<uint8_t, 4>, 4> *frags = nullptr;   // nullptr: voice LC fragments
+    bool nullFrag[4] = {false, false, false, false};
+};
+
+void Stamp(Bytes &p, const SPkt &o)
+{
+    p[0] = o.priv ? PRIVATE_VOICE : GROUP_VOICE;
+    p[5] = o.callSeq;
+    Put24(&p[6], o.src);
+    Put24(&p[9], o.dst);
+    Put32(&p[22], o.rtp);
+}
+
+Bytes HeadPkt(const SPkt &o) { Bytes p = MakePacket(GROUP_VOICE, 1, VOICE_HEAD, 54); Stamp(p, o); return p; }
+Bytes TermPkt(const SPkt &o) { Bytes p = MakePacket(GROUP_VOICE, 1, VOICE_TERM, 54); Stamp(p, o); return p; }
+
+// one TS1 voice burst at superframe position pos, as a Motorola repeater sends it
+Bytes VoicePkt(int pos, const SPkt &o)
+{
+    const size_t len = pos == 0 ? 52 : pos == 4 ? 66 : 57;
+    Bytes p = MakePacket(GROUP_VOICE, 1, SLOT1_VOICE, len);
+    Stamp(p, o);
+    p[31] = pos == 0 ? 0x14 : pos == 4 ? 0x22 : 0x19;
+    p[32] = pos == 0 ? 0x40 : pos == 4 ? 0x16 : 0x06;
+    if (o.ctrl >= 0)
+        p[32] = uint8_t(o.ctrl);
+    for (int i = 0; i < 19; i++)
+        p[33 + i] = uint8_t(0x11 * (i + 1) + pos);
+    const auto lc = VoiceLc(DST, SRC);
+    auto voiceFrags = EmbeddedLcFragments(lc);
+    const auto &frags = o.frags ? *o.frags : voiceFrags;
+    if (pos >= 1 && pos <= 4 && !o.nullFrag[pos - 1])
+        std::copy(frags[pos - 1].begin(), frags[pos - 1].end(), p.begin() + 52);
+    if (pos >= 1 && pos <= 3)
+        p[56] = uint8_t(pos == 1 ? 0x12 : 0x16);
+    if (pos == 4)
+    {
+        std::copy(lc.begin(), lc.end(), p.begin() + 56);
+        p[56] = uint8_t(o.flco >= 0 ? o.flco : (o.priv ? 0x03 : 0x00));
+        p[65] = 0x14;
+    }
+    if (pos == 5)
+        p[56] = 0x10;
+    return p;
+}
+
+std::optional<SDmrd> In(CIpscVoice &tr, const Bytes &p, bool priv = false)
+{
+    return tr.Translate(p.data(), p.size(), 1, p[GV_BURST_TYPE_OFF], priv, Get32(&p[1]));
+}
+}   // namespace
+
+TEST(callseq_churn_with_continuous_rtp_keeps_one_stream)
+{
+    CIpscVoice tr(MASTER_ID);
+    SPkt o;
+    o.callSeq = 0x10;
+    auto head = In(tr, HeadPkt(o));
+    CHECK(head.has_value());
+    if (!head)
+        return;
+    for (int sf = 0; sf < 3; sf++)
+    {
+        o.callSeq = uint8_t(0x10 + sf);   // XPR8400 with talker alias: a new call seq every superframe
+        for (int pos = 0; pos < 6; pos++)
+        {
+            o.rtp += 480;
+            auto d = In(tr, VoicePkt(pos, o));
+            CHECK(d.has_value());
+            if (d)
+            {
+                CHECK_EQ(d->streamId, head->streamId);
+                CHECK_EQ(int(d->dtypeVseq), pos);
+            }
+        }
+    }
+    o.callSeq = 0x77;
+    o.rtp += 480;
+    auto term = In(tr, TermPkt(o));
+    CHECK(term.has_value());
+    if (term)
+    {
+        CHECK_EQ(int(term->frameType), 2);
+        CHECK_EQ(int(term->dtypeVseq), 2);
+        CHECK_EQ(term->streamId, head->streamId);
+    }
+    o.rtp += 480;
+    CHECK(!In(tr, VoicePkt(1, o)).has_value());   // the stream is closed
+}
+
+TEST(ta_superframe_header_leaves_dmrd_identity)
+{
+    CIpscVoice tr(MASTER_ID);
+    SPkt o;
+    CHECK(In(tr, HeadPkt(o)).has_value());
+    for (int sf = 0; sf < 2; sf++)
+        for (int pos = 0; pos < 6; pos++)
+        {
+            SPkt b = o;
+            b.rtp = o.rtp += 480;
+            if (sf == 1)
+            {
+                b.src = ALIAS_SRC;
+                b.dst = ALIAS_DST;
+                b.callSeq = 0x99;
+                b.flco = 0x04;
+            }
+            auto d = In(tr, VoicePkt(pos, b));
+            CHECK(d.has_value());
+            if (d)
+            {
+                CHECK_EQ(d->src, SRC);
+                CHECK_EQ(d->dst, DST);
+            }
+        }
+    o.rtp += 480;
+    SPkt t = o;
+    t.src = ALIAS_SRC;
+    t.dst = ALIAS_DST;
+    auto term = In(tr, TermPkt(t));
+    CHECK(term.has_value());
+    if (term)
+    {
+        CHECK_EQ(term->src, SRC);
+        CHECK_EQ(term->dst, DST);
+        std::array<uint8_t, 9> lc;
+        CHECK(BptcDecodeLc(term->payload.data(), lc));
+        CHECK_EQ(lc, VoiceLc(DST, SRC));
+    }
+}
+
+TEST(rtp_jump_in_voice_ends_stream_until_valid_burst_e)
+{
+    CIpscVoice tr(MASTER_ID);
+    SPkt o;
+    auto head = In(tr, HeadPkt(o));
+    CHECK(head.has_value());
+    o.rtp += 480;
+    CHECK(In(tr, VoicePkt(0, o)).has_value());
+    o.rtp += 8000;   // the largest jump that still continues the call
+    auto b = In(tr, VoicePkt(1, o));
+    CHECK(b.has_value());
+    if (b && head)
+        CHECK_EQ(b->streamId, head->streamId);
+
+    o.rtp += 8001;   // a new call
+    CHECK(!In(tr, VoicePkt(2, o)).has_value());
+    o.rtp += 480;
+    CHECK(!In(tr, VoicePkt(3, o)).has_value());
+    SPkt bad = o;
+    bad.rtp = o.rtp += 480;
+    bad.ctrl = 0x96;   // burst E with a corrupt LC
+    CHECK(!In(tr, VoicePkt(4, bad)).has_value());
+    for (int pos : {5, 0, 1, 2, 3})
+    {
+        o.rtp += 480;
+        CHECK(!In(tr, VoicePkt(pos, o)).has_value());
+    }
+    o.rtp += 480;
+    auto e = In(tr, VoicePkt(4, o));
+    CHECK(e.has_value());
+    if (e && head)
+    {
+        CHECK(e->streamId != head->streamId);
+        CHECK_EQ(int(e->dtypeVseq), 4);
+    }
+}
+
+TEST(late_entry_deferred_on_lc_error_and_foreign_flco)
+{
+    CIpscVoice tr(MASTER_ID);
+    SPkt o;
+    o.ctrl = 0x96;
+    CHECK(!In(tr, VoicePkt(4, o)).has_value());
+    o.ctrl = 0x16;
+    o.flco = 0x04;   // talker alias header in burst E
+    o.rtp += 480 * 6;
+    CHECK(!In(tr, VoicePkt(4, o)).has_value());
+    o.ctrl = 0x17;   // voice frame 1 bad, LC good
+    o.flco = -1;
+    o.rtp += 480 * 6;
+    auto d = In(tr, VoicePkt(4, o));
+    CHECK(d.has_value());
+    if (d)
+    {
+        CHECK_EQ(int(d->dtypeVseq), 4);
+        CHECK_EQ(d->src, SRC);
+        CHECK_EQ(d->dst, DST);
+    }
+}
+
+// ipsc2hbp tests/test_rf_features.py test_late_entry_skips_corrupt_burst_e_lc
+TEST(late_entry_skips_corrupt_burst_e_lc)
+{
+    const auto lines = ReadIpscLines("lateentry_ipsc_in.txt");
+    CHECK(lines.size() > 40);
+    if (lines.size() <= 40)
+        return;
+    auto forged = lines;
+    forged[8].raw[56] = 0x00;   // packet 8's corrupt LC with a group FLCO: only the LC error bit rejects it
+    struct SCase { size_t join; size_t anchor; const std::vector<SLine> *lines; };
+    for (const SCase &c : {SCase{4, 14, &lines}, SCase{33, 38, &lines}, SCase{4, 14, &forged}})
+    {
+        CIpscVoice tr(MASTER_ID);
+        std::optional<size_t> anchor;
+        for (size_t idx = 0; idx < c.lines->size(); idx++)
+        {
+            const auto &l = (*c.lines)[idx];
+            if (idx < c.join || l.burst == 1 || (l.burst & 0x7F) == 0x13)
+                continue;
+            auto d = tr.Translate(l.raw.data(), l.raw.size(), uint8_t(l.ts), uint8_t(l.burst), false, Get32(&l.raw[1]));
+            if (d && !anchor)
+                anchor = idx;
+            if (d)
+            {
+                CHECK_EQ(d->src, Get24(&lines[14].raw[6]));
+                CHECK_EQ(d->dst, Get24(&lines[14].raw[9]));
+            }
+        }
+        CHECK(anchor == std::optional<size_t>(c.anchor));
+    }
+}
+
+TEST(private_call_full_and_late_entry)
+{
+    const auto lines = ReadIpscLines("pvt_ipsc_in.txt");
+    CHECK(lines.size() > 20);
+    for (bool late : {false, true})
+    {
+        CIpscVoice tr(MASTER_ID);
+        std::optional<size_t> first;
+        size_t n = 0;
+        bool sawTerm = false;
+        for (size_t idx = 0; idx < lines.size(); idx++)
+        {
+            const auto &l = lines[idx];
+            if (late && l.burst == VOICE_HEAD)
+                continue;
+            auto d = tr.Translate(l.raw.data(), l.raw.size(), uint8_t(l.ts), uint8_t(l.burst), true, Get32(&l.raw[1]));
+            if (!d)
+                continue;
+            n++;
+            if (!first)
+                first = idx;
+            CHECK(d->unit);
+            CHECK(BuildDmrd(*d)[15] & HBPF_UNIT_CALL);
+            CHECK_EQ(d->src, Get24(&l.raw[6]));
+            CHECK_EQ(d->dst, Get24(&l.raw[9]));
+            if (d->frameType == 2)
+            {
+                std::array<uint8_t, 9> lc;
+                CHECK(BptcDecodeLc(d->payload.data(), lc));
+                CHECK_EQ(int(lc[0]), 0x03);   // unit to unit voice LC, as the unit flag
+                if (d->dtypeVseq == 2)
+                    sawTerm = true;
+            }
+        }
+        CHECK(sawTerm);
+        CHECK(n > 20);
+        if (late)
+        {
+            // the first burst E with the private FLCO in its LC repeat
+            CHECK(first.has_value());
+            if (first)
+            {
+                const auto &l = lines[*first];
+                CHECK(l.raw.size() > 56 && (l.raw[32] & 0x10) && l.raw[56] == 0x03);
+            }
+        }
+        else
+            CHECK(first == std::optional<size_t>(0));
+    }
+}
+
+TEST(synclost_second_call_gets_new_stream)
+{
+    const auto lines = ReadIpscLines("synclost_ipsc_in.txt");
+    CHECK(lines.size() > 23);
+    if (lines.size() <= 23)
+        return;
+    CIpscVoice tr(MASTER_ID);
+    std::optional<uint32_t> first, second;
+    for (size_t idx = 0; idx < lines.size(); idx++)
+    {
+        const auto &l = lines[idx];
+        auto d = tr.Translate(l.raw.data(), l.raw.size(), uint8_t(l.ts), uint8_t(l.burst), false, Get32(&l.raw[1]));
+        if (!d)
+            continue;
+        // packet 22 is a HEAD with the same call seq after an RTP jump, without a TERM in between
+        auto &id = idx < 22 ? first : second;
+        if (!id)
+            id = d->streamId;
+        CHECK_EQ(d->streamId, *id);
+    }
+    CHECK(first && second);
+    CHECK(first != second);
+}
+
+// ipsc2hbp tests/test_rf_features.py test_burst_a_resyncs_superframe
+TEST(burst_a_resyncs_superframe)
+{
+    CIpscVoice tr(MASTER_ID);
+    int seen = 0, expectPos = -1;
+    for (const auto &l : ReadIpscLines("synclost_ipsc_in.txt"))
+    {
+        if ((l.burst & 0x7F) == 0x13)
+            continue;   // dropped by the IPSC protocol layer
+        auto d = tr.Translate(l.raw.data(), l.raw.size(), uint8_t(l.ts), uint8_t(l.burst), false, Get32(&l.raw[1]));
+        CHECK(d.has_value());
+        if (!d || l.burst == VOICE_HEAD || l.burst == VOICE_TERM)
+            continue;
+        const bool wantSync = l.raw[32] & 0x40;
+        if (wantSync)
+        {
+            seen++;
+            CHECK_EQ(int(d->frameType), 1);
+            expectPos = 1;
+        }
+        else if (expectPos > 0)
+        {
+            CHECK_EQ(int(d->frameType), 0);
+            CHECK_EQ(int(d->dtypeVseq), expectPos);
+            expectPos++;
+        }
+    }
+    CHECK_EQ(seen, 7);
+}
+
+TEST(resync_on_burst_a_after_lost_bursts)
+{
+    const auto frags = EmbeddedLcFragments(GPS_LC);
+    CIpscVoice tr(MASTER_ID);
+    SPkt o;
+    o.frags = &frags;
+    CHECK(In(tr, HeadPkt(o)).has_value());
+    for (int pos : {0, 1, 2, 0, 1})   // bursts D, E, F lost
+    {
+        o.rtp += 480;
+        auto d = In(tr, VoicePkt(pos, o));
+        CHECK(d.has_value());
+        if (!d)
+            continue;
+        CHECK_EQ(int(d->frameType), pos == 0 ? 1 : 0);
+        CHECK_EQ(int(d->dtypeVseq), pos);
+        if (pos == 1)
+        {
+            // the fragment of burst B sits between the EMB of burst B
+            CHECK(EmbFragment(d->payload) == frags[0]);
+            uint8_t first = 0, last = 0;
+            for (int i = 0; i < 8; i++)
+            {
+                if (d->payload[(108 + i) / 8] & (0x80 >> ((108 + i) % 8)))
+                    first |= uint8_t(0x80 >> i);
+                if (d->payload[(148 + i) / 8] & (0x80 >> ((148 + i) % 8)))
+                    last |= uint8_t(0x80 >> i);
+            }
+            CHECK_EQ(first, 0x13);
+            CHECK_EQ(last, 0x91);
+        }
+    }
+}
+
+TEST(embedded_lc_fallback_per_superframe)
+{
+    const auto gps = EmbeddedLcFragments(GPS_LC);
+    const auto voice = EmbeddedLcFragments(VoiceLc(DST, SRC));
+
+    // inbound: B from the repeater decides for the superframe, a null C stays null;
+    // a null B takes the voice LC for all four
+    {
+        CIpscVoice tr(MASTER_ID);
+        SPkt o;
+        o.frags = &gps;
+        CHECK(In(tr, HeadPkt(o)).has_value());
+        for (int sf = 0; sf < 2; sf++)
+        {
+            SPkt b = o;
+            b.nullFrag[sf == 0 ? 1 : 0] = true;
+            std::array<std::array<uint8_t, 4>, 4> got{};
+            for (int pos = 0; pos < 6; pos++)
+            {
+                b.rtp = o.rtp += 480;
+                auto d = In(tr, VoicePkt(pos, b));
+                CHECK(d.has_value());
+                if (d && pos >= 1 && pos <= 4)
+                    got[pos - 1] = EmbFragment(d->payload);
+            }
+            if (sf == 0)
+            {
+                CHECK(got[0] == gps[0]);
+                CHECK((got[1] == std::array<uint8_t, 4>{}));
+                CHECK(got[2] == gps[2]);
+                CHECK(got[3] == gps[3]);
+            }
+            else
+                CHECK(got == voice);
+        }
+    }
+
+    // outbound: the same rule on the DMRD's fragments
+    {
+        CIpscVoice tr(MASTER_ID);
+        SSent sent;
+        sent.Attach(tr);
+        SDmrd head = PktGenHead(SRC, DST, PEER, 0, false);
+        tr.HandleOutbound(head, 0.0);
+        for (int sf = 0; sf < 2; sf++)
+            for (int pos = 0; pos < 6; pos++)
+            {
+                SDmrd v = head;
+                v.frameType = pos == 0 ? 1 : 0;
+                v.dtypeVseq = uint8_t(pos);
+                const bool isNull = (sf == 0 && pos == 2) || (sf == 1 && pos == 1);
+                if (pos >= 1 && pos <= 4)
+                    SetEmbFragment(v.payload, isNull ? std::array<uint8_t, 4>{} : gps[pos - 1]);
+                tr.HandleOutbound(v, 0.0);
+            }
+        for (int k = 1; k <= 14; k++)
+            tr.Poll(k * SLOT_INTERVAL_S + 1e-9);
+        CHECK(sent.pkts.size() >= 13);
+        if (sent.pkts.size() < 13)
+            return;
+        for (int sf = 0; sf < 2; sf++)
+            for (int pos = 1; pos <= 4; pos++)
+            {
+                const Bytes &p = sent.pkts[1 + sf * 6 + pos];
+                std::array<uint8_t, 4> f{};
+                std::copy(p.begin() + 52, p.begin() + 56, f.begin());
+                std::array<uint8_t, 4> want = sf == 1 ? voice[pos - 1] : pos == 2 ? std::array<uint8_t, 4>{} : gps[pos - 1];
+                CHECK(f == want);
+            }
     }
 }

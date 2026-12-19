@@ -2,6 +2,8 @@
 //
 // Port of RYSEN ipsc_voice.py (RYSEN 4af599c, GPLv3), inbound path ported there from ipsc2hbp (b85edda),
 // Copyright (C) 2026 Shane Daley, M0VUB <shane@freestar.network>
+// The inbound call boundary and late entry follow ipsc2hbp translate/translator.py (ipsc2hbp b85edda, GPLv3),
+// Copyright (C) 2026 Cortney T. Buffington, N0MJS
 //
 // deviation from ipsc_voice.py: the talker alias embedding (_ta_emb, _bind_ta, talker_alias.py) is left out.
 // urfd's core puts its talker alias into the DMRD embedded LC, and the translator carries the embedded
@@ -28,6 +30,16 @@ using Frag = std::array<uint8_t, 4>;
 
 // RYSEN const.py
 const std::array<uint8_t, 3> LC_OPT = {0x00, 0x00, 0x20};
+// ipsc2hbp translator.py, ipsc/const.py
+const std::array<uint8_t, 3> LC_OPT_PVT = {0x03, 0x00, 0x00};
+constexpr uint8_t FLCO_GROUP = 0x00;
+constexpr uint8_t FLCO_PRIVATE = 0x03;
+constexpr size_t GV_CTRL_OFF = 32;          // voice burst control byte
+constexpr uint8_t GV_CTRL_LC_ERR = 0x80;    // embedded LC failed its check
+constexpr uint8_t GV_CTRL_SYNC = 0x40;      // burst A
+constexpr uint8_t GV_CTRL_EMB_LC = 0x10;    // reassembled embedded LC present (burst E)
+constexpr size_t GV_BE_LC_FLCO_OFF = 56;    // FLCO of the LC repeat on burst E
+constexpr uint32_t OUT_RTP_MAX_FWD = 8000;  // largest forward RTP timestamp jump (8 kHz) within one call
 constexpr uint8_t HBPF_SLT_VHEAD = 0x1;
 constexpr uint8_t HBPF_SLT_VTERM = 0x2;
 // SDmrd.frameType (DMRD byte 15 bits 4..5): HBPF_VOICE, HBPF_VOICE_SYNC, HBPF_DATA_SYNC
@@ -42,6 +54,7 @@ const uint8_t EMB[5][2] = {{0x13, 0x91}, {0x17, 0x74}, {0x17, 0x74}, {0x15, 0x07
 constexpr size_t MAX_DELIVERY_BACKLOG = 12;   // two DMR superframes / 720 ms
 
 uint32_t Get24(const uint8_t *p) { return (uint32_t(p[0]) << 16) | (uint32_t(p[1]) << 8) | p[2]; }
+uint32_t Get32(const uint8_t *p) { return (uint32_t(p[0]) << 24) | Get24(p + 1); }
 void Push24(Bytes &b, uint32_t v) { b.push_back(uint8_t(v >> 16)); b.push_back(uint8_t(v >> 8)); b.push_back(uint8_t(v)); }
 void Push32(Bytes &b, uint32_t v) { b.push_back(uint8_t(v >> 24)); Push24(b, v); }
 
@@ -63,10 +76,14 @@ void PutBits(uint8_t *dst, int at, const uint8_t *src, int nbits)
 
 bool IsNull(const Frag &f) { return f == Frag{}; }
 
-Lc VoiceLc(uint32_t dst, uint32_t src)   // LC_OPT + dst + src
+// LC_OPT + dst + src
+// deviation from ipsc_voice.py: a private call takes the FLCO of a unit to unit voice LC (0x03), so that the
+// LC matches the DMRD unit flag (as ipsc2hbp translator.py _LC_OPT_PVT)
+Lc VoiceLc(uint32_t dst, uint32_t src, bool privateCall)
 {
     Lc lc{};
-    std::copy(LC_OPT.begin(), LC_OPT.end(), lc.begin());
+    const auto &opt = privateCall ? LC_OPT_PVT : LC_OPT;
+    std::copy(opt.begin(), opt.end(), lc.begin());
     lc[3] = uint8_t(dst >> 16); lc[4] = uint8_t(dst >> 8); lc[5] = uint8_t(dst);
     lc[6] = uint8_t(src >> 16); lc[7] = uint8_t(src >> 8); lc[8] = uint8_t(src);
     return lc;
@@ -80,7 +97,7 @@ Lc DecodeLcFromDmrd(const SDmrd &d)
     Lc lc;
     if (BptcDecodeLc(d.payload.data(), lc))
         return lc;
-    return VoiceLc(d.dst, d.src);
+    return VoiceLc(d.dst, d.src, d.unit);
 }
 
 // the 32 LC bits of the embedded signalling of a DMRD voice burst (bits 116..147)
@@ -230,6 +247,7 @@ void CIpscVoice::InitOutboundDeliveryState()
         m_DelRtpSeq[ts] = 0;
         m_DelRtpTs[ts] = 0;
         m_DelPrivate[ts] = false;
+        m_DelEmbSrc[ts] = EMB_UNDECIDED;
     }
     m_DelStreamCtr = 0;
 }
@@ -261,6 +279,8 @@ void CIpscVoice::Reset()
         m_OutLc[ts].reset();
         m_OutEmbLc[ts].reset();
         m_OutFramePos[ts] = 0;
+        m_OutEmbSrc[ts] = EMB_UNDECIDED;
+        m_OutLastRtpTs[ts].reset();
     }
     m_OutSeq = 0;
     InitOutboundDeliveryState();
@@ -283,11 +303,25 @@ std::optional<SDmrd> CIpscVoice::Translate(const uint8_t *p, size_t n, uint8_t t
     const uint8_t ipscStreamId = p[GV_CALL_SEQ_OFF];
     const uint32_t src = Get24(p + GV_SRC_SUB_OFF);
     const uint32_t dst = Get24(p + GV_DST_GROUP_OFF);
-    auto otherStream = [&] { return m_OutIpscStreamId[ts] != ipscStreamId || m_OutIpscPeerId[ts] != peerId; };
+
+    // deviation from ipsc_voice.py: the call boundary follows the RTP timestamp, not the IPSC call seq
+    // (as ipsc2hbp translator.py). XPR8400 firmware changes the call seq every superframe when it interleaves
+    // a talker alias; a new call restarts the 8 kHz RTP timestamp, which shows as a jump.
+    const std::optional<uint32_t> prevRtp = m_OutLastRtpTs[ts];
+    std::optional<uint32_t> rtpNow;
+    if (n >= 26)
+    {
+        rtpNow = Get32(p + 22);
+        m_OutLastRtpTs[ts] = rtpNow;
+    }
+    const bool rtpContinues = !prevRtp || !rtpNow || uint32_t(*rtpNow - *prevRtp) <= OUT_RTP_MAX_FWD;
+    const bool otherPeer = m_OutIpscPeerId[ts] != peerId;
+
     auto newStream = [&] {
         m_OutStreamId[ts] = uint32_t(m_Rng());   // os.urandom(4)
         m_OutIpscStreamId[ts] = ipscStreamId;
         m_OutIpscPeerId[ts] = peerId;
+        m_OutEmbSrc[ts] = EMB_UNDECIDED;
     };
 
     SDmrd d;
@@ -295,12 +329,15 @@ std::optional<SDmrd> CIpscVoice::Translate(const uint8_t *p, size_t n, uint8_t t
 
     if (burstType == VOICE_HEAD)
     {
-        if (m_OutStreamId[ts] && otherStream())
+        // deviation from ipsc_voice.py and from ipsc2hbp translator.py: besides another call seq (or peer), an RTP
+        // discontinuity at a HEAD also starts a new stream, for a new call that came without a TERM in between
+        if (m_OutStreamId[ts] && (m_OutIpscStreamId[ts] != ipscStreamId || otherPeer || !rtpContinues))
             ClearTs(ts);
         if (!m_OutStreamId[ts])
             newStream();
         m_OutFramePos[ts] = 0;
-        const Lc lc = VoiceLc(dst, src);
+        m_OutEmbSrc[ts] = EMB_UNDECIDED;
+        const Lc lc = VoiceLc(dst, src, privateCall);
         m_OutLc[ts] = lc;
         m_OutEmbLc[ts] = EmbeddedLcFragments(lc);
         d.payload = BptcBuildBurst(lc, 1);
@@ -309,23 +346,35 @@ std::optional<SDmrd> CIpscVoice::Translate(const uint8_t *p, size_t n, uint8_t t
     }
     else if (burstType == VOICE_TERM)
     {
-        if (!m_OutStreamId[ts] || otherStream())
+        // deviation from ipsc_voice.py: a TERM needs only an active stream of the same peer, its call seq is not
+        // compared (as ipsc2hbp translator.py)
+        if (!m_OutStreamId[ts] || otherPeer)
             return std::nullopt;
-        const Lc lc = m_OutLc[ts] ? *m_OutLc[ts] : VoiceLc(dst, src);
+        const Lc lc = m_OutLc[ts] ? *m_OutLc[ts] : VoiceLc(dst, src, privateCall);
         d.payload = BptcBuildBurst(lc, 2);
         d.frameType = HBPF_DATA_SYNC;
         d.dtypeVseq = HBPF_SLT_VTERM;
     }
     else
     {
-        if (m_OutStreamId[ts] && otherStream())
+        // deviation from ipsc_voice.py: a voice burst ends the stream on an RTP jump or another peer, not on
+        // another call seq (as ipsc2hbp translator.py)
+        if (m_OutStreamId[ts] && (otherPeer || !rtpContinues))
             ClearTs(ts);
         if (!m_OutStreamId[ts])
         {
-            // late entry starts at burst E, the one that carries the full LC
-            if (n < 33 || p[32] != 0x16)
+            // deviation from ipsc_voice.py: late entry anchors only on a burst E that carries the voice LC
+            // (as ipsc2hbp translator.py): the embedded LC flag set, the LC error flag clear and the FLCO of the
+            // LC repeat that of a group (or private) voice LC; a talker alias or GPS LC in burst E puts alias
+            // bytes into the header src/dst. RYSEN requires the control byte to be exactly 0x16.
+            if (n <= GV_BE_LC_FLCO_OFF)
                 return std::nullopt;
-            const Lc lc = VoiceLc(dst, src);
+            const uint8_t ctrl = p[GV_CTRL_OFF];
+            if (!(ctrl & GV_CTRL_EMB_LC) || (ctrl & GV_CTRL_LC_ERR))
+                return std::nullopt;
+            if (p[GV_BE_LC_FLCO_OFF] != (privateCall ? FLCO_PRIVATE : FLCO_GROUP))
+                return std::nullopt;
+            const Lc lc = VoiceLc(dst, src, privateCall);
             newStream();
             m_OutLc[ts] = lc;
             m_OutEmbLc[ts] = EmbeddedLcFragments(lc);
@@ -336,16 +385,28 @@ std::optional<SDmrd> CIpscVoice::Translate(const uint8_t *p, size_t n, uint8_t t
         std::array<std::array<uint8_t, 7>, 3> a49;
         SplitIpscAmbe(p + 33, a49);
         InsertAmbe72(d.payload.data(), {Ambe49To72(a49[0]), Ambe49To72(a49[1]), Ambe49To72(a49[2])});
+        // deviation from ipsc_voice.py: burst A re-syncs the superframe (as ipsc2hbp translator.py), so that
+        // after a lost burst a fragment never gets another burst's EMB
+        if (p[GV_CTRL_OFF] & GV_CTRL_SYNC)
+            m_OutFramePos[ts] = 0;
         const int pos = m_OutFramePos[ts] % 6;
         Frag lcBits{};
-        if (pos >= 1 && pos <= 4)
+        if (pos == 0)
+            m_OutEmbSrc[ts] = EMB_UNDECIDED;
+        else if (pos <= 4)
         {
-            // deviation from ipsc_voice.py: the repeater's embedded LC fragment (bytes 52..55 of bursts B..E)
-            // goes into the DMRD unchanged, so that a radio's GPS Info LC or talker alias reaches urfd;
-            // RYSEN rebuilds it from the voice LC, which is done here only when the repeater's fragment is null
+            // deviation from ipsc_voice.py: the repeater's embedded LC fragments (bytes 52..55 of bursts B..E)
+            // go into the DMRD unchanged, so that a radio's GPS Info LC or talker alias reaches urfd. RYSEN
+            // rebuilds them from the voice LC; that is done here only for a superframe whose first fragment
+            // from the repeater is null, and then for all its fragments, so a superframe never mixes two LCs
+            Frag rpt{};
             if (n >= 56)
-                std::copy(p + 52, p + 56, lcBits.begin());
-            if (IsNull(lcBits) && m_OutEmbLc[ts])
+                std::copy(p + 52, p + 56, rpt.begin());
+            if (m_OutEmbSrc[ts] == EMB_UNDECIDED)
+                m_OutEmbSrc[ts] = IsNull(rpt) ? EMB_VOICE_LC : EMB_FROM_PEER;
+            if (m_OutEmbSrc[ts] == EMB_FROM_PEER)
+                lcBits = rpt;
+            else if (m_OutEmbLc[ts])
                 lcBits = (*m_OutEmbLc[ts])[pos - 1];
         }
         BuildEmbed(d.payload.data(), pos, lcBits);
@@ -354,10 +415,13 @@ std::optional<SDmrd> CIpscVoice::Translate(const uint8_t *p, size_t n, uint8_t t
         m_OutFramePos[ts]++;
     }
 
+    // deviation from ipsc_voice.py: src/dst come from the call's locked LC, not from the packet header, which
+    // carries alias bytes on a talker alias superframe (as ipsc2hbp translator.py)
+    const Lc locked = m_OutLc[ts] ? *m_OutLc[ts] : VoiceLc(dst, src, privateCall);
     d.unit = privateCall;
     d.seq = m_OutSeq;
-    d.src = src;
-    d.dst = dst;
+    d.src = Get24(&locked[6]);
+    d.dst = Get24(&locked[3]);
     d.rptr = peerId;
     d.streamId = *m_OutStreamId[ts];
     d.ber = 0;
@@ -377,6 +441,7 @@ void CIpscVoice::ClearTs(int ts)
     m_OutLc[ts].reset();
     m_OutEmbLc[ts].reset();
     m_OutFramePos[ts] = 0;
+    m_OutEmbSrc[ts] = EMB_UNDECIDED;
 }
 
 Bytes CIpscVoice::BuildVoice(uint8_t opcode, uint32_t src, uint32_t dst, uint8_t callInfo,
@@ -444,14 +509,19 @@ Clock CIpscVoice::NextDeadline() const
     return next;
 }
 
-CIpscVoice::Frag CIpscVoice::TxEmb(const std::optional<EmbLc> &voiceEmb, int pos, const Frag &dmrdFrag) const
+CIpscVoice::Frag CIpscVoice::TxEmb(int &embSrc, const std::optional<EmbLc> &voiceEmb, int pos, const Frag &dmrdFrag) const
 {
+    if (pos == 0)
+        embSrc = EMB_UNDECIDED;
     if (pos < 1 || pos > 4)
         return Frag{};
     // deviation from ipsc_voice.py: instead of RYSEN's own alias schedule the embedded LC the DMRD carries
-    // (urfd's talker alias, a GPS LC) goes out unchanged; the voice LC when the DMRD has none, or when the
-    // repeater opted out of the alias (_send_alias), as RYSEN's _ta_emb does then
-    if (m_SendAlias && !IsNull(dmrdFrag))
+    // (urfd's talker alias, a GPS LC) goes out unchanged. The voice LC goes out for a superframe whose first
+    // DMRD fragment is null, or when the repeater opted out of the alias (_send_alias), as RYSEN's _ta_emb
+    // does then. The choice holds for all fragments of a superframe, so it never mixes two LCs.
+    if (embSrc == EMB_UNDECIDED)
+        embSrc = (m_SendAlias && !IsNull(dmrdFrag)) ? EMB_FROM_PEER : EMB_VOICE_LC;
+    if (embSrc == EMB_FROM_PEER)
         return dmrdFrag;
     return voiceEmb ? (*voiceEmb)[pos - 1] : Frag{};
 }
@@ -494,7 +564,7 @@ void CIpscVoice::DeliverSlot(int ts, Clock now)
     const uint32_t dst = Get24(&lc[3]);
     const uint8_t callInfo = ts == 2 ? TS_CALL_MSK : 0x00;
     const Bytes payload = BuildSlotVoicePayload(ts, pos, queued ? queued->ambe : AmbeSilenceIpsc(),
-                                                TxEmb(m_DelEmbLc[ts], pos, queued ? queued->emb : Frag{}), lc);
+                                                TxEmb(m_DelEmbSrc[ts], m_DelEmbLc[ts], pos, queued ? queued->emb : Frag{}), lc);
     m_DelRtpTs[ts] += 480;
     const auto rtp = NextRtpHdr(ts, 0x5d);
     Send(BuildVoice(OutboundOpcode(ts), src, dst, callInfo, rtp, payload, m_DelStreamId[ts], m_DelPrivate[ts]));
@@ -571,6 +641,7 @@ void CIpscVoice::ClearDeliveryTs(int ts)
     m_DelLc[ts].reset();
     m_DelEmbLc[ts].reset();
     m_DelPrivate[ts] = false;
+    m_DelEmbSrc[ts] = EMB_UNDECIDED;
 }
 
 // deviation from ipsc_voice.py: handle_outbound returns the HEAD (and an unbuffered TERM) for the caller to
@@ -609,6 +680,7 @@ void CIpscVoice::HandleOutbound(const SDmrd &d, Clock now)
             m_DelPendingTerm[ts].reset();
             m_DelNextSlot[ts] = 0.0;
             m_DelRtpTs[ts] = 0;
+            m_DelEmbSrc[ts] = EMB_UNDECIDED;
         }
         const uint8_t callInfo = ts == 2 ? TS_CALL_MSK : 0x00;
         Bytes payload{VOICE_HEAD};
@@ -649,7 +721,7 @@ void CIpscVoice::HandleOutbound(const SDmrd &d, Clock now)
 
         if (!m_DelLc[ts])
         {
-            const Lc lc = VoiceLc(d.dst, d.src);
+            const Lc lc = VoiceLc(d.dst, d.src, privateCall);
             m_DelLc[ts] = lc;
             m_DelEmbLc[ts] = EmbeddedLcFragments(lc);
             m_DelPrivate[ts] = privateCall;
@@ -719,9 +791,9 @@ std::optional<Bytes> CIpscVoice::Encode(const SDmrd &d)
 
     if ((frameType == HBPF_VOICE_SYNC && dtype == 0) || (frameType == HBPF_VOICE && dtype >= 1 && dtype <= 5))
     {
-        const Lc lc = VoiceLc(d.dst, d.src);
+        const Lc lc = VoiceLc(d.dst, d.src, privateCall);
         const int pos = DmrdVoicePosition(frameType, dtype);
-        const Frag emb = TxEmb(EmbeddedLcFragments(lc), pos, DmrdEmbFragment(d.payload));
+        const Frag emb = TxEmb(m_DelEmbSrc[ts], EmbeddedLcFragments(lc), pos, DmrdEmbFragment(d.payload));
         // a header that wrapped onto call_seq 0 has set the stream already; only a burst before any header
         // still needs a seq
         if (!m_DelHbpStream[ts] && m_DelStreamId[ts] == 0)

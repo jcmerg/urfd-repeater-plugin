@@ -25,6 +25,13 @@ IPSC voice translator (`ipsc/IpscVoice.cpp`, from RYSEN `ipsc_voice.py`):
 
 - Talker alias: RYSEN's own alias embedding (`talker_alias.py`) is left out. Outbound, the embedded LC that urfd's DMRD carries (its talker alias, a GPS LC) goes to the repeater unchanged. The voice LC is sent instead when the DMRD has none or the repeater turned the alias off.
 - Embedded LC from the repeater: the repeater's embedded LC fragments (bursts B to E) go into the DMRD unchanged, so a radio's GPS Info LC or talker alias reaches urfd. RYSEN rebuilds them from the voice LC; here that only happens when the repeater's fragment is null.
+- Embedded LC source per superframe: the first fragment of a superframe decides whether all four come from the repeater (or the DMRD) or all four from the voice LC, so a superframe never mixes two LCs.
+- Inbound call boundary (as ipsc2hbp `translator.py`): XPR8400 firmware changes the IPSC call seq every superframe when it interleaves a talker alias. So a voice burst ends the stream only on an RTP timestamp jump of more than 8000 (or another peer), not on another call seq. A TERM needs only an active stream of the same peer.
+- A HEAD with the same call seq but an RTP jump starts a new stream too. This is also a deviation from ipsc2hbp, which compares only the call seq at a HEAD.
+- Call identity (as ipsc2hbp): DMRD source and destination come from the call's LC, not from the packet header, which carries alias bytes on a talker alias superframe.
+- Late entry (as ipsc2hbp): the stream starts at a burst E with the embedded LC flag (0x10) set, the LC error flag (0x80) clear and the FLCO of a group (0x00) or private (0x03) voice LC. RYSEN requires the control byte to be exactly 0x16.
+- Superframe re-sync (as ipsc2hbp): burst A (control flag 0x40) resets the superframe position after a lost burst.
+- Private calls (as ipsc2hbp): the voice LC built for a private call has FLCO 0x03, matching the DMRD unit flag.
 - Timers: Twisted `callLater` becomes `Poll(now)` / `NextDeadline()`. Every outbound packet goes through the send callback, including the HEAD that RYSEN's `handle_outbound` returns.
 - A voice header or terminator DMRD whose LC fails its RS(12,9) check is sent with the LC built from source and destination.
 - RYSEN tests not ported, because they cover RYSEN's own announcements and alias: `encode_reflector_private_speech`, `reflector_session_drops_stale_talker_alias`, `encode_skips_alias_when_repeater_opts_out`, `begin_reflector_encode_session_keeps_call_seq`.

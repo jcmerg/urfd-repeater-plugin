@@ -2,6 +2,8 @@
 //
 // Port of RYSEN ipsc_voice.py (RYSEN 4af599c, GPLv3), inbound path ported there from ipsc2hbp (b85edda),
 // Copyright (C) 2026 Shane Daley, M0VUB <shane@freestar.network>
+// The inbound call boundary and late entry follow ipsc2hbp translate/translator.py (ipsc2hbp b85edda, GPLv3),
+// Copyright (C) 2026 Cortney T. Buffington, N0MJS
 #pragma once
 
 #include <array>
@@ -56,6 +58,9 @@ private:
     using EmbLc = std::array<std::array<uint8_t, 4>, 4>;   // fragments of bursts B..E
     using Frag = std::array<uint8_t, 4>;
 
+    // where the embedded LC fragments of the current superframe come from
+    enum { EMB_UNDECIDED = 0, EMB_FROM_PEER = 1, EMB_VOICE_LC = 2 };
+
     struct SQueued
     {
         uint8_t pos = 0;
@@ -83,7 +88,7 @@ private:
     void TrimDeliveryBacklog(int ts);
     void SynthesizeStreamTerm(int ts);
     void ClearDeliveryTs(int ts);
-    Frag TxEmb(const std::optional<EmbLc> &voiceEmb, int pos, const Frag &dmrdFrag) const;
+    Frag TxEmb(int &embSrc, const std::optional<EmbLc> &voiceEmb, int pos, const Frag &dmrdFrag) const;
     void Send(const Bytes &pkt) const;
 
     // per slot arrays are indexed by ts 1 and 2
@@ -103,6 +108,8 @@ private:
     std::array<int, 3> m_OutFramePos{};
     std::array<std::optional<Lc>, 3> m_OutLc;
     std::array<std::optional<EmbLc>, 3> m_OutEmbLc;
+    std::array<std::optional<uint32_t>, 3> m_OutLastRtpTs;   // ipsc2hbp _out_last_rtp_ts
+    std::array<int, 3> m_OutEmbSrc{};
 
     // outbound delivery (RYSEN _del_*)
     std::array<std::optional<Lc>, 3> m_DelLc;
@@ -118,6 +125,7 @@ private:
     std::array<uint16_t, 3> m_DelRtpSeq{};
     std::array<uint32_t, 3> m_DelRtpTs{};
     std::array<bool, 3> m_DelPrivate{};
+    std::array<int, 3> m_DelEmbSrc{};
     uint8_t m_DelStreamCtr = 0;
 
     std::mt19937 m_Rng;
