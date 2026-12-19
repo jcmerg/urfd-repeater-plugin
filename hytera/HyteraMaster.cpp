@@ -170,7 +170,10 @@ void CHyteraMaster::OnP2p(const uint8_t *p, size_t n, const SAddr &from, Clock n
 
     if (auto media = UnwrapHmtpMedia(p, n))
     {
-        // HR106x media, from the IP of a session only
+        // HR106x media, from the IP of a session only.
+        // deviation from hytera_master.py: RYSEN runs such a unit on a direct stanza with the fixed ports
+        // 50000/50001/50002. Here its HMTP media shares the P2P port with every other repeater, its ID comes from
+        // its Identity line, and it still gets a pair from the pool for DMR/RDAC service it asks for
         if (!s)
         {
             Refused(from.ip, "HMTP media from " + AddrText(from) + " dropped: no session of that IP");

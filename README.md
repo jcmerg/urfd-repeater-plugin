@@ -2,15 +2,19 @@
 
 **English** | [Deutsch](README.de.md)
 
-An urfd plugin that connects Motorola IPSC repeaters (IP Site Connect, e.g.
-MOTOTRBO XPR/SLR/DR repeaters) directly to the reflector, and later Hytera IP
-Multi-Site repeaters. urfd is the IPSC master; each repeater registers with it
-as a peer. A repeater's time slots work like the slots of an MMDVM hotspot on
-urfd's `[MMDVM]`: a talkgroup is a module, a slot carries the modules of its
-static TGs and the one it keyed up on last.
+Two urfd plugins that connect DMR repeaters directly to the reflector:
 
-The plugin is loaded as `ipsc.so`, its settings are the section `[IPSC]` of
-`urfd.ini`.
+- `ipsc.so`: Motorola IPSC repeaters (IP Site Connect, e.g. MOTOTRBO
+  XPR/SLR/DR repeaters), settings in `[IPSC]` of `urfd.ini`;
+- `hytera.so`: Hytera IP Multi-Site Connect repeaters (e.g. RD985, RD625,
+  HR1065), settings in `[Hytera]`. Hytera: built after RYSEN, not tested on a
+  real repeater.
+
+urfd is the master; each repeater registers with it. A repeater's time slots
+work like the slots of an MMDVM hotspot on urfd's `[MMDVM]`: a talkgroup is a
+module, a slot carries the modules of its static TGs and the one it keyed up on
+last. Either plugin runs alone, or both side by side; each is built in a
+namespace of its own.
 
 **Requirement**: urfd-ng 4.48.2 or later. The plugin fits only the urfd it was
 built against (version, build options and class layouts are checked at load
@@ -25,9 +29,9 @@ git clone <this repository> plugins/repeater
 ```
 
 - **Docker**: the image builds every `plugins/<name>/` with urfd and puts
-  `ipsc.so` into `/usr/local/lib/urfd/`.
-- **Natively**: `make plugins` in `reflector/` builds it, `sudo make
-  plugins-install` copies it. By hand from here: `make
+  `ipsc.so` and `hytera.so` into `/usr/local/lib/urfd/`.
+- **Natively**: `make plugins` in `reflector/` builds both, `sudo make
+  plugins-install` copies them. By hand from here: `make
   URFD=/path/to/urfd-ng/reflector` and `sudo make install` (`URFD=` defaults to
   `../../reflector`, which needs its `urfd.mk`: `reflector/build.sh` copies it
   from `config/urfd.mk`).
@@ -38,16 +42,18 @@ git clone <this repository> plugins/repeater
   `-MMD -MD` flags under `-Werror` and finds no `nlohmann/json.hpp` by itself;
   the objects compile with `CXX="c++ -Wno-unused-command-line-argument
   -I<directory with nlohmann/json.hpp>"`. The macOS linker does not link
-  `ipsc.so`, as it refuses the urfd symbols that stay open; that is expected.
+  `ipsc.so` and `hytera.so`, as it refuses the urfd symbols that stay open; that
+  is expected. The objects go to `build/ipsc/` and `build/hytera/`.
 
-Then load it in `urfd.ini`:
+Then load one or both in `urfd.ini`:
 
 ```ini
 [Plugins]
 Load = /usr/local/lib/urfd/ipsc.so
+Load = /usr/local/lib/urfd/hytera.so
 ```
 
-## Repeater setup (CPS)
+## IPSC repeater setup (CPS)
 
 urfd takes the place of the IPSC master. In an existing IPSC network the master
 repeater becomes a peer too, and every site points at urfd. In the CPS of each
@@ -60,7 +66,7 @@ repeater (network settings, IP Site Connect):
 - **Authentication**: on, with the key of `AuthKey` (up to 40 hex digits)
 - **Repeater ID**: its own DMR ID; `AllowedIds` can list the IDs urfd takes
 
-## Configuration (urfd.ini)
+## IPSC configuration (urfd.ini)
 
 ```ini
 [IPSC]
@@ -103,10 +109,84 @@ settings (key, allow lists, timeout) again. Repeaters that are no longer
 allowed are removed; a new `MasterId` removes all of them, and they register
 again with the new one.
 
-A repeater's urfd callsign comes from the DMR ID database. A repeater ID that is
-not in it gets a callsign of its own: `RPT<id>` up to 4 digits, `R<id>` up to 6
+A repeater's urfd callsign comes from the DMR ID database. A Hytera repeater's
+own callsign from RDAC comes before it, when urfd takes it as a callsign (3 to 7
+letters and digits, with a digit); the gatekeeper checks that callsign, so a
+blacklist or whitelist entry for it applies. A repeater ID that is in neither
+gets a callsign of its own: `RPT<id>` up to 4 digits, `R<id>` up to 6
 digits, and for longer IDs a unique form like `S02N9C7` (a letter and five
 base-36 digits for the ID without its last digit, then that digit).
+
+## Hytera repeater setup (CPS)
+
+urfd takes the place of the Hytera IP Multi-Site master. In the CPS of each
+repeater (from RYSEN's `doc/hytera.md`, "CPS programming"):
+
+- **Repeater type**: Slave. **Network Authentication**: blank. **Voice and
+  Data** and **RDAC**: on.
+- **Master IP**: the public IPv4 address of urfd.
+- **Ports**: P2P 50000, Voice and Data 50001, RDAC 50002, the same on every
+  repeater (with another `Port`: `Port`, `Port+1`, `Port+2`). urfd answers the
+  service negotiation with a redirect that moves each repeater onto a port pair
+  of its own (`Port+1+2i` and `Port+2+2i`), so do not program a second repeater
+  to 50003/50004.
+- **Licence**: Hytera's IP Multi-Site Connect is a paid licence of the
+  repeater. It must already be enabled in CPS; the plugin does not enable it,
+  and the operator must hold the licence.
+- Turning an existing Hytera master into a Slave is the operator's job.
+
+**Firewall and Docker**: open (or publish) UDP `Port` to `Port+2*MaxRepeaters`,
+with the defaults 50000–50032. In a Docker Compose file:
+
+```yaml
+    ports:
+      - "50000-50032:50000-50032/udp"
+```
+
+**HR1065 without RDAC**: its P2P registration carries no ID, so it needs an
+`Identity` line with `HMTP`, e.g. `Identity123456 = 192.0.2.10,HMTP`. Its media
+then comes as HMTP on the P2P port.
+
+**Firmware**: A8 and A9 firmware use the same exchange (RYSEN tested both on one
+master, `doc/hytera.md`), so there is no firmware switch.
+
+**Limits**:
+
+- Two repeaters behind one public IP cannot both register: a session is the
+  repeater's IP address.
+- Repeaters with RDAC off (`NORDAC`, `HMTP`) get no live RSSI, no model,
+  firmware or frequencies, and no callsign of their own.
+- Not tested on a real repeater: the protocol code follows RYSEN, whose
+  Hytera support was field-tested on RD985, RD625 and HR1065.
+
+## Hytera configuration (urfd.ini)
+
+```ini
+[Hytera]
+Enable = true
+Port = 50000
+MaxRepeaters = 16                  # service ports 50001-50032
+AllowedIds = 123456,123457         # empty: every repeater
+Identity123457 = 192.0.2.10,HMTP   # an HR1065 without RDAC at this IP is 123457
+TGs = auto
+Repeater123456 = TS1=9001;TS2=9002
+```
+
+The keys are stored as `hytera<Key>` in urfd's configuration.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `Enable` | false | starts the protocol |
+| `Port` | 50000 | UDP port of P2P, 1024–65534; `Port + 2*MaxRepeaters` must not pass 65535; a change needs a restart |
+| `MaxRepeaters` | 16 | repeaters at once, 1–256; the service ports are `Port+1` … `Port+2*MaxRepeaters` (repeater pair i: DMR `Port+1+2i`, RDAC `Port+2+2i`); a change needs a restart |
+| `Identity<id> = <ipv4>[,HMTP][,NORDAC]` | none | a repeater registering from that IP is `<id>` (1–16777215). `HMTP` is for an HR1065 without RDAC (HMTP media on the P2P port, announced at once), `NORDAC` skips the RDAC exchange. Flags are case-insensitive. An ID or an IP twice is an error (`Identity123456` and `Identity0123456` are the same ID) |
+| `AllowedIds`, `AllowedIps`, `KeepaliveTimeout`, `TalkerAlias`, `DynamicTimeout`, `FallbackDmrId`, `TG<n>`, `TGs`, `Repeater<id>`, `BlockProtocols`, `Debug` | as `[IPSC]` | as in `[IPSC]`; `Debug` logs what the master drops and the RDAC identities |
+
+A `Repeater<id>` line twice for one ID is an error, in both sections. A reload
+(SIGHUP) works as for `[IPSC]`: the TG map, the static TGs of the registered
+repeaters, `TalkerAlias`, `DynamicTimeout`, `FallbackDmrId`, `Debug`, and the
+allow lists, the timeout and the identities. A repeater whose `Identity` line
+appears, goes or changes is removed and registers again.
 
 ## Admin
 
@@ -117,6 +197,17 @@ base-36 digits for the ID without its last digit, then that digit).
 - **Admin socket**: `ipsc_list` (the repeaters), `ipsc_drop` with `id`; `status`
   holds `ipsc_active` and `ipsc_repeaters`, `tg_list` with `"protocol": "ipsc"`
   the TG map.
+- **Hytera**: the section "Hytera repeaters" lists ID, callsign, address,
+  mode (`P2P` or `HMTP`), model, firmware, TX and RX frequency, the live RSSI of
+  both slots, the modules of TS1 and TS2 and the times; its remove button drops
+  a repeater. On the admin socket: `hytera_list`, `hytera_drop` with `id`;
+  `status` holds `hytera_active`, `hytera_version` and `hytera_repeaters`,
+  `tg_list` with `"protocol": "hytera"` the TG map. A row has `id`, `callsign`,
+  `ip`, `p2p_port`, `dmr_port`, `rdac_port` (the repeater's own ports, 0 until
+  seen), `since`, `last_keepalive`, `mode`, `model` (the hardware string up to
+  its first `-`), `hardware`, `firmware`, `serial`, `rdac_callsign`, `tx_mhz`,
+  `rx_mhz` (3 decimals, empty when unknown), `rssi_ts1`, `rssi_ts2` (`"-71
+  dBm"`, empty when none), `ts1` and `ts2`.
 
 ## Not supported
 
@@ -127,6 +218,8 @@ base-36 digits for the ID without its last digit, then that digit).
   position in the embedded LC of its voice (GPS Info LC) does reach urfd: last
   heard and, with urfd's `[APRS]` upload, aprs.fi.
 - XCMP/XNL, traffic between the repeaters (they see only the master), IPv6.
+- Hytera: SMS, data and unit calls (private calls only as Dial-a-TG, as
+  above).
 
 ## Origins
 
@@ -134,7 +227,7 @@ The protocol code is ported from these projects, all GPLv3 or later.
 
 | Project | Repository | Commit |
 |---|---|---|
-| RYSEN | ShaYmez/RYSEN | 4af599c |
+| RYSEN (IPSC and Hytera) | ShaYmez/RYSEN | 4af599c |
 | DMRlink | n0mjs710/DMRlink | 1f50db2 |
 | ipsc2hbp | n0mjs710/ipsc2hbp | b85edda |
 | dmr_utils3 | n0mjs710/dmr_utils3 | 079d3e4 |
@@ -195,13 +288,42 @@ Repeater core (`core/RepeaterDmr.cpp`, `core/RepeaterClient.cpp`, from urfd-ng `
 - The plugin declares DMR as its codec (`GetCodec()`), so urfd routes it like its DMR protocols: it only gets DMR streams, or transcoded ones on transcoded modules.
 - The queue's frames go out as DMRD records through the vendor protocol, after the clients lock, instead of datagrams to the hotspots.
 - The part of MMDVM's task after the receive (stream and pending call timeouts, link TGs, TG TTLs, dynamic modules) is `TaskDmr()`, which the vendor protocol's task calls.
+- The parsing of the lists and options of a section (`AllowedIds`, `AllowedIps`, `Repeater<id>`) is in `core/RepeaterConfig`, without urfd, for both plugins.
+- The keys `[IPSC]` and `[Hytera]` share are read by `CRepeaterIni` (`core/RepeaterIni`), one place for both sections.
+- A repeater's own callsign (`RepeaterCallsignFromVendor`, Hytera RDAC) comes before the DMR ID database; MMDVM has only the database.
+- `AddRepeater` takes that callsign and refreshes it on every call; a changed callsign replaces the client (streams closed, slots and Info kept). The vendor layer always passes the last known one, as an empty one clears it.
+- `RepeaterCallsign` is a member, with the repeaters' own callsigns in a map under a mutex, as the task thread and the admin socket both read it.
+
+Hytera (`hytera/`, from RYSEN `hytera_const.py`, `hytera_master.py`, `hytera_proxy.py`, `hytera_rdac_meta.py` and `hytera_voice.py`):
+
+- One master serves many repeaters on one P2P port, sessions keyed by the repeater's IP, each with its own pair of DMR and RDAC ports from a pool of `MaxRepeaters` (RYSEN: one proxy process with internal slots). There is no `PRIN`/`PRCL` proxy control and no proxy process.
+- HMTP on the shared P2P port: RYSEN runs an HR1065 without RDAC on a direct stanza with the fixed triple 50000/50001/50002. Here it uses the shared P2P port for its HMTP media, its ID comes from the `Identity` line, and it still gets a pair from the pool if it asks for DMR/RDAC service.
+- `Identity<id>` lines stand in for `HYTERA_REPEATER_ID`, `HMTP_MODE` and `RDAC_DISCOVERY` of RYSEN's direct stanzas.
+- Every datagram from a session's IP keeps the session alive (RYSEN `_touch_hytera_peer` touches it on some packets only).
+- The DMR and RDAC ports of a pair answer only the IP of the session that owns the pair (RYSEN answers anyone's 00 with 41).
+- A refused repeater is logged once per source IP, a full pool once until a pair is free again (a refused repeater retries every few seconds).
+- How long after a service negotiation the second registration still counts as the expected follow-up is `IDENTITY_WAIT_S` (10 s, RYSEN: a literal 10).
+- A re-registration gets a fresh RDAC state, so the transaction counter restarts at its first poll number and no repeater ID of the old session is left (RYSEN resets the step and the metadata only).
+- An RDAC exchange that has brought no ID within the wait starts again with the next 00 (RYSEN restarts it only at a new registration).
+- At RDAC step 3 nothing is sent until the master has checked the ID (RYSEN sends `RDAC_STEP3_REQUEST` before it clears a refused peer).
+- Media before the repeater ID is known is dropped before the translation, so no stream opens without the ID, and logged once per session (RYSEN translates first and warns once per master).
+- No ACL checks on media: urfd's gatekeeper and `BlockProtocols` decide. A private call goes to the core as with IPSC, which keeps it for Dial-a-TG.
+- SMS and data are dropped both ways (a non-goal; RYSEN translates them). Unknown media goes to `Debug` only, no JSONL capture file; wake-up and Hytera sync bursts, duplicates and a terminator without its stream are silent.
+- Inbound call boundary: a step of the wire sequence of more than `INBOUND_SEQ_GAP` (50) packets either way ends the call on that slot (RYSEN compares only for equality). A header after voice of the same call, or after such a gap, opens a new stream.
+- Late entry: a voice burst without the open stream of its call opens a new stream (RYSEN drops it). Outbound there is no late join (urfd has no such signal): a stream without its header takes the headerless path.
+- Outbound gap: RYSEN never ends an outbound call that lost its terminator. After 1.6 s without a DMRD on the slot (urfd's stream timeout) a synthesized terminator unkeys the repeater at once, and the slot of the pacer starts afresh.
+- Pacer: `mark_active` and the `jitter_depth` argument of `enqueue` were dropped (RYSEN uses them only for data and late join). There is no reactor: `Enqueue` and `Poll` take the clock.
+- `Drop` (the admin's remove button) and `Reconfigure` (a reload: allow lists, timeout, identities) have no counterpart in RYSEN, which reads its configuration once.
+- The repeater's RDAC callsign is its urfd callsign before the DMR ID database, and the gatekeeper checks it.
+- RYSEN tests not ported: the SMS and data tests (`private_sms_csbk_is_sent_to_repeater`, `obp_sms_*`, `hotspot_sms_*`, `trace_skips_voice_hex_and_logs_sms`, `private_sms_is_dispatched_not_dumped`, `pd685g_hsms_34_block_is_translated_not_dumped`, `private_sms_hello_maps_csbk_header_and_blocks`, `second_sms_from_same_radios_gets_a_new_stream`, `private_sms_long_grows_data_blocks`, `sms_round_trip_keeps_captured_slot_types`), the late-join tests (`midstream_join_*`, `midstream_join_replaces_stale_queue_and_buffers_three_bursts`), the proxy-control and selfcare tests, the isolate and explicit-triple tests of `test_hytera_proxy.py`, and the group-only gate of `encode_group`. `voice_without_header_is_dropped` became `voice_without_header_opens_late_entry_stream`.
 
 ## Trademarks
 
 Motorola, MOTOTRBO and IP Site Connect are trademarks of Motorola Trademark
-Holdings, LLC. Hytera is a trademark of Hytera Communications Corporation
-Limited. The names only say which equipment the plugin works with. This project
-is not affiliated with, endorsed or supported by either company.
+Holdings, LLC. Hytera, IP Multi-Site Connect and the repeater models RD985,
+RD625 and HR1065 are trademarks of Hytera Communications Corporation Limited.
+The names only say which equipment the plugins work with. This project is not
+affiliated with, endorsed or supported by either company.
 
 ## License
 

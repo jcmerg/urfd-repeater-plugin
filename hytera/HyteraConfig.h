@@ -13,6 +13,9 @@
 
 RPT_NS_BEGIN
 
+// deviation from RYSEN's [HYTERA] stanzas: HYTERA_REPEATER_ID, HMTP_MODE and RDAC_DISCOVERY of a direct stanza
+// become one Identity<id> line per repeater IP on the shared master
+//
 // "<ipv4>[,HMTP][,NORDAC]": the address in host order and the flags, case-insensitive, blanks allowed.
 // HMTP implies no RDAC. False on a bad address or an unknown flag, which goes to bad
 bool ParseIdentity(const std::string &value, SHyteraIdentity &out, uint32_t &ip, std::string &bad);

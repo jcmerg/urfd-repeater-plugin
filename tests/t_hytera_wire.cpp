@@ -1,7 +1,7 @@
 // Hytera wire helpers: P2P negotiation, HMTP envelopes, media body fields
 //
 // Ports of RYSEN tests/test_hytera_phase1.py and test_hytera_inbound.py (RYSEN 4af599c, GPLv3),
-// Copyright (C) 2026 Shane Daley, M0VUB
+// Copyright (C) 2026 Shane Daley, M0VUB <shane@freestar.network>
 #include "tests/check.h"
 #include "tests/hex.h"
 #include "hytera/HyteraConst.h"

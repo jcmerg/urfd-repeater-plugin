@@ -2,16 +2,19 @@
 
 [English](README.md) | **Deutsch**
 
-Ein urfd-Plugin, das Motorola-IPSC-Repeater (IP Site Connect, z. B.
-MOTOTRBO-Repeater der Reihen XPR/SLR/DR) direkt an den Reflektor anbindet,
-später auch Hytera-IP-Multi-Site-Repeater. urfd ist der IPSC-Master; jeder
-Repeater meldet sich dort als Peer an. Die Zeitschlitze eines Repeaters
-arbeiten wie die Slots eines MMDVM-Hotspots an urfds `[MMDVM]`: eine
-Sprechgruppe ist ein Modul, ein Slot trägt die Module seiner statischen TGs
-und das, auf dem er zuletzt gesendet hat.
+Zwei urfd-Plugins, die DMR-Repeater direkt an den Reflektor anbinden:
 
-Das Plugin wird als `ipsc.so` geladen, seine Einstellungen stehen im Abschnitt
-`[IPSC]` der `urfd.ini`.
+- `ipsc.so`: Motorola-IPSC-Repeater (IP Site Connect, z. B. MOTOTRBO-Repeater
+  der Reihen XPR/SLR/DR), Einstellungen in `[IPSC]` der `urfd.ini`;
+- `hytera.so`: Hytera-IP-Multi-Site-Connect-Repeater (z. B. RD985, RD625,
+  HR1065), Einstellungen in `[Hytera]`. Hytera: nach RYSEN gebaut, nicht an
+  einem echten Repeater getestet.
+
+urfd ist der Master; jeder Repeater meldet sich dort an. Die Zeitschlitze eines
+Repeaters arbeiten wie die Slots eines MMDVM-Hotspots an urfds `[MMDVM]`: eine
+Sprechgruppe ist ein Modul, ein Slot trägt die Module seiner statischen TGs
+und das, auf dem er zuletzt gesendet hat. Jedes Plugin läuft allein oder beide
+nebeneinander; jedes wird in einem eigenen Namensraum gebaut.
 
 **Voraussetzung**: urfd-ng 4.48.2 oder neuer. Das Plugin passt nur zu dem urfd,
 gegen das es gebaut wurde (Version, Build-Optionen und Klassen-Layouts werden
@@ -26,9 +29,9 @@ git clone <dieses Repository> plugins/repeater
 ```
 
 - **Docker**: das Image baut jedes `plugins/<name>/` mit urfd und legt
-  `ipsc.so` nach `/usr/local/lib/urfd/`.
-- **Nativ**: `make plugins` in `reflector/` baut es, `sudo make
-  plugins-install` kopiert es. Von Hand von hier aus: `make
+  `ipsc.so` und `hytera.so` nach `/usr/local/lib/urfd/`.
+- **Nativ**: `make plugins` in `reflector/` baut beide, `sudo make
+  plugins-install` kopiert sie. Von Hand von hier aus: `make
   URFD=/pfad/zu/urfd-ng/reflector` und `sudo make install` (`URFD=` ist
   vorgegeben mit `../../reflector`; dort muss `urfd.mk` liegen, das
   `reflector/build.sh` aus `config/urfd.mk` kopiert).
@@ -39,16 +42,18 @@ git clone <dieses Repository> plugins/repeater
   `-MMD -MD` unter `-Werror` ab und findet `nlohmann/json.hpp` nicht von selbst;
   die Objekte übersetzen mit `CXX="c++ -Wno-unused-command-line-argument
   -I<Verzeichnis mit nlohmann/json.hpp>"`. Der macOS-Linker bindet `ipsc.so`
-  nicht, weil er die offenen urfd-Symbole ablehnt; das ist so erwartet.
+  und `hytera.so` nicht, weil er die offenen urfd-Symbole ablehnt; das ist so
+  erwartet. Die Objekte landen in `build/ipsc/` und `build/hytera/`.
 
-Dann in der `urfd.ini` laden:
+Dann eines oder beide in der `urfd.ini` laden:
 
 ```ini
 [Plugins]
 Load = /usr/local/lib/urfd/ipsc.so
+Load = /usr/local/lib/urfd/hytera.so
 ```
 
-## Repeater einrichten (CPS)
+## IPSC-Repeater einrichten (CPS)
 
 urfd nimmt den Platz des IPSC-Masters ein. In einem bestehenden IPSC-Netz wird
 auch der bisherige Master-Repeater zum Peer, und jeder Standort zeigt auf urfd.
@@ -61,7 +66,7 @@ In der CPS jedes Repeaters (Netzwerkeinstellungen, IP Site Connect):
 - **Authentifizierung**: an, mit dem Schlüssel aus `AuthKey` (bis zu 40 Hex-Ziffern)
 - **Repeater-ID**: seine eigene DMR-ID; `AllowedIds` kann die IDs aufzählen, die urfd annimmt
 
-## Konfiguration (urfd.ini)
+## IPSC-Konfiguration (urfd.ini)
 
 ```ini
 [IPSC]
@@ -104,11 +109,88 @@ Einstellungen des Masters (Schlüssel, Zulassungslisten, Timeout) neu ein.
 Repeater, die nicht mehr zugelassen sind, werden entfernt; eine neue `MasterId`
 entfernt alle, und sie melden sich mit der neuen wieder an.
 
-Das urfd-Rufzeichen eines Repeaters kommt aus der DMR-ID-Datenbank. Eine
-Repeater-ID, die dort fehlt, bekommt ein eigenes: `RPT<id>` bis 4 Ziffern,
+Das urfd-Rufzeichen eines Repeaters kommt aus der DMR-ID-Datenbank. Das eigene
+Rufzeichen eines Hytera-Repeaters aus RDAC geht vor, wenn urfd es als
+Rufzeichen annimmt (3 bis 7 Buchstaben und Ziffern, mit einer Ziffer); der
+Gatekeeper prüft dieses Rufzeichen, ein Eintrag in Black- oder Whitelist dafür
+gilt also. Eine Repeater-ID, die in keinem von beiden steht, bekommt ein
+eigenes: `RPT<id>` bis 4 Ziffern,
 `R<id>` bis 6 Ziffern, und für längere IDs eine eindeutige Form wie `S02N9C7`
 (ein Buchstabe und fünf Base-36-Ziffern für die ID ohne ihre letzte Ziffer,
 dann diese Ziffer).
+
+## Hytera-Repeater einrichten (CPS)
+
+urfd nimmt den Platz des Hytera-IP-Multi-Site-Masters ein. In der CPS jedes
+Repeaters (nach RYSENs `doc/hytera.md`, "CPS programming"):
+
+- **Repeater-Typ**: Slave. **Network Authentication**: leer. **Voice and
+  Data** und **RDAC**: an.
+- **Master-IP**: die öffentliche IPv4-Adresse von urfd.
+- **Ports**: P2P 50000, Voice and Data 50001, RDAC 50002, auf jedem Repeater
+  gleich (mit anderem `Port`: `Port`, `Port+1`, `Port+2`). urfd beantwortet die
+  Dienst-Aushandlung mit einer Umleitung, die jeden Repeater auf ein eigenes
+  Portpaar legt (`Port+1+2i` und `Port+2+2i`); einen zweiten Repeater also
+  nicht auf 50003/50004 programmieren.
+- **Lizenz**: Hyteras IP Multi-Site Connect ist eine kostenpflichtige Lizenz
+  des Repeaters. Sie muss in der CPS bereits freigeschaltet sein; das Plugin
+  schaltet sie nicht frei, und der Betreiber muss die Lizenz besitzen.
+- Einen bestehenden Hytera-Master zum Slave umzustellen ist Sache des
+  Betreibers.
+
+**Firewall und Docker**: UDP `Port` bis `Port+2*MaxRepeaters` öffnen (bzw.
+veröffentlichen), mit den Vorgaben 50000–50032. In einer Docker-Compose-Datei:
+
+```yaml
+    ports:
+      - "50000-50032:50000-50032/udp"
+```
+
+**HR1065 ohne RDAC**: seine P2P-Anmeldung trägt keine ID; er braucht daher eine
+`Identity`-Zeile mit `HMTP`, z. B. `Identity123456 = 192.0.2.10,HMTP`. Seine
+Sprache kommt dann als HMTP auf dem P2P-Port.
+
+**Firmware**: A8- und A9-Firmware nutzen denselben Ablauf (RYSEN hat beide an
+einem Master getestet, `doc/hytera.md`); einen Firmware-Schalter gibt es nicht.
+
+**Grenzen**:
+
+- Zwei Repeater hinter einer öffentlichen IP können sich nicht beide anmelden:
+  eine Sitzung ist die IP-Adresse des Repeaters.
+- Repeater ohne RDAC (`NORDAC`, `HMTP`) bekommen keine Live-RSSI, kein Modell,
+  keine Firmware oder Frequenzen und kein eigenes Rufzeichen.
+- Nicht an einem echten Repeater getestet: der Protokollcode folgt RYSEN, dessen
+  Hytera-Unterstützung an RD985, RD625 und HR1065 im Feld getestet wurde.
+
+## Hytera-Konfiguration (urfd.ini)
+
+```ini
+[Hytera]
+Enable = true
+Port = 50000
+MaxRepeaters = 16                  # Dienst-Ports 50001-50032
+AllowedIds = 123456,123457         # leer: jeder Repeater
+Identity123457 = 192.0.2.10,HMTP   # ein HR1065 ohne RDAC unter dieser IP ist 123457
+TGs = auto
+Repeater123456 = TS1=9001;TS2=9002
+```
+
+Die Schlüssel liegen als `hytera<Key>` in urfds Konfiguration.
+
+| Schlüssel | Vorgabe | Bedeutung |
+|---|---|---|
+| `Enable` | false | startet das Protokoll |
+| `Port` | 50000 | UDP-Port für P2P, 1024–65534; `Port + 2*MaxRepeaters` darf 65535 nicht übersteigen; eine Änderung braucht einen Neustart |
+| `MaxRepeaters` | 16 | Repeater gleichzeitig, 1–256; die Dienst-Ports sind `Port+1` … `Port+2*MaxRepeaters` (Repeater-Paar i: DMR `Port+1+2i`, RDAC `Port+2+2i`); eine Änderung braucht einen Neustart |
+| `Identity<id> = <ipv4>[,HMTP][,NORDAC]` | keine | ein Repeater, der sich von dieser IP anmeldet, ist `<id>` (1–16777215). `HMTP` ist für einen HR1065 ohne RDAC (HMTP-Sprache auf dem P2P-Port, sofort angemeldet), `NORDAC` lässt den RDAC-Austausch aus. Groß-/Kleinschreibung der Flags egal. Eine ID oder IP doppelt ist ein Fehler (`Identity123456` und `Identity0123456` sind dieselbe ID) |
+| `AllowedIds`, `AllowedIps`, `KeepaliveTimeout`, `TalkerAlias`, `DynamicTimeout`, `FallbackDmrId`, `TG<n>`, `TGs`, `Repeater<id>`, `BlockProtocols`, `Debug` | wie `[IPSC]` | wie in `[IPSC]`; `Debug` protokolliert, was der Master verwirft, und die RDAC-Identitäten |
+
+Eine `Repeater<id>`-Zeile doppelt für eine ID ist in beiden Abschnitten ein
+Fehler. Ein Reload (SIGHUP) wirkt wie bei `[IPSC]`: TG-Zuordnung, statische TGs
+der angemeldeten Repeater, `TalkerAlias`, `DynamicTimeout`, `FallbackDmrId`,
+`Debug` sowie Zulassungslisten, Timeout und Identitäten. Ein Repeater, dessen
+`Identity`-Zeile hinzukommt, wegfällt oder sich ändert, wird entfernt und
+meldet sich neu an.
 
 ## Admin
 
@@ -120,6 +202,18 @@ dann diese Ziffer).
 - **Admin-Socket**: `ipsc_list` (die Repeater), `ipsc_drop` mit `id`; `status`
   enthält `ipsc_active` und `ipsc_repeaters`, `tg_list` mit
   `"protocol": "ipsc"` die TG-Zuordnung.
+- **Hytera**: der Abschnitt "Hytera repeaters" listet ID, Rufzeichen, Adresse,
+  Modus (`P2P` oder `HMTP`), Modell, Firmware, Sende- und Empfangsfrequenz, die
+  Live-RSSI beider Slots, die Module von TS1 und TS2 und die Zeiten; sein
+  Entfernen-Knopf wirft einen Repeater hinaus. Am Admin-Socket: `hytera_list`,
+  `hytera_drop` mit `id`; `status` enthält `hytera_active`, `hytera_version`
+  und `hytera_repeaters`, `tg_list` mit `"protocol": "hytera"` die
+  TG-Zuordnung. Eine Zeile hat `id`, `callsign`, `ip`, `p2p_port`, `dmr_port`,
+  `rdac_port` (die eigenen Ports des Repeaters, 0 bis gesehen), `since`,
+  `last_keepalive`, `mode`, `model` (der Hardware-String bis zum ersten `-`),
+  `hardware`, `firmware`, `serial`, `rdac_callsign`, `tx_mhz`, `rx_mhz` (3
+  Nachkommastellen, leer wenn unbekannt), `rssi_ts1`, `rssi_ts2` (`"-71 dBm"`,
+  leer wenn keine), `ts1` und `ts2`.
 
 ## Nicht unterstützt
 
@@ -130,6 +224,7 @@ dann diese Ziffer).
   Position eines Funkgeräts im Embedded LC seiner Sprache (GPS Info LC) kommt
   dagegen bei urfd an: in Last Heard und, mit urfds `[APRS]`-Upload, bei aprs.fi.
 - XCMP/XNL, Verkehr zwischen den Repeatern (sie sehen nur den Master), IPv6.
+- Hytera: SMS, Daten und Einzelrufe (Einzelrufe nur als Dial-a-TG, wie oben).
 
 ## Herkunft
 
@@ -137,7 +232,7 @@ Der Protokollcode ist aus diesen Projekten portiert, alle GPLv3 oder neuer.
 
 | Projekt | Repository | Commit |
 |---|---|---|
-| RYSEN | ShaYmez/RYSEN | 4af599c |
+| RYSEN (IPSC und Hytera) | ShaYmez/RYSEN | 4af599c |
 | DMRlink | n0mjs710/DMRlink | 1f50db2 |
 | ipsc2hbp | n0mjs710/ipsc2hbp | b85edda |
 | dmr_utils3 | n0mjs710/dmr_utils3 | 079d3e4 |
@@ -198,12 +293,41 @@ Repeater-Kern (`core/RepeaterDmr.cpp`, `core/RepeaterClient.cpp`, aus urfd-ng `D
 - Das Plugin meldet DMR als Codec (`GetCodec()`); urfd leitet es wie seine DMR-Protokolle: es bekommt nur DMR-Streams, auf transcodierten Modulen die transcodierten.
 - Die Frames der Warteschlange gehen als DMRD-Sätze über das Hersteller-Protokoll hinaus, nach der Client-Sperre, statt als Datagramme an die Hotspots.
 - Der Teil von MMDVMs Task nach dem Empfang (Timeouts von Streams und wartenden Rufen, Link-TGs, TG-Lebensdauer, dynamische Module) ist `TaskDmr()`, das der Task des Hersteller-Protokolls aufruft.
+- Das Einlesen der Listen und Optionen eines Abschnitts (`AllowedIds`, `AllowedIps`, `Repeater<id>`) liegt ohne urfd in `core/RepeaterConfig`, für beide Plugins.
+- Die Schlüssel, die `[IPSC]` und `[Hytera]` teilen, liest `CRepeaterIni` (`core/RepeaterIni`), an einer Stelle für beide Abschnitte.
+- Das eigene Rufzeichen eines Repeaters (`RepeaterCallsignFromVendor`, Hytera RDAC) geht der DMR-ID-Datenbank vor; MMDVM hat nur die Datenbank.
+- `AddRepeater` nimmt dieses Rufzeichen und erneuert es bei jedem Aufruf; ein geändertes Rufzeichen ersetzt den Client (Streams geschlossen, Slots und Info bleiben). Die Herstellerschicht übergibt immer das zuletzt bekannte, denn ein leeres löscht es.
+- `RepeaterCallsign` ist ein Member, mit den eigenen Rufzeichen der Repeater in einer Map unter einem Mutex, da Task-Thread und Admin-Socket sie beide lesen.
+
+Hytera (`hytera/`, aus RYSEN `hytera_const.py`, `hytera_master.py`, `hytera_proxy.py`, `hytera_rdac_meta.py` und `hytera_voice.py`):
+
+- Ein Master bedient viele Repeater auf einem P2P-Port, Sitzungen nach der IP des Repeaters, jede mit einem eigenen Paar aus DMR- und RDAC-Port aus einem Vorrat von `MaxRepeaters` (RYSEN: ein Proxy-Prozess mit internen Slots). Es gibt keine `PRIN`/`PRCL`-Proxy-Steuerung und keinen Proxy-Prozess.
+- HMTP auf dem gemeinsamen P2P-Port: RYSEN betreibt einen HR1065 ohne RDAC mit einem direkten Abschnitt auf dem festen Tripel 50000/50001/50002. Hier nutzt er den gemeinsamen P2P-Port für seine HMTP-Sprache, seine ID kommt aus der `Identity`-Zeile, und er bekommt trotzdem ein Paar aus dem Vorrat, wenn er DMR-/RDAC-Dienst anfragt.
+- `Identity<id>`-Zeilen ersetzen `HYTERA_REPEATER_ID`, `HMTP_MODE` und `RDAC_DISCOVERY` der direkten Abschnitte von RYSEN.
+- Jedes Datagramm von der IP einer Sitzung hält die Sitzung am Leben (RYSENs `_touch_hytera_peer` nur bei einem Teil der Pakete).
+- DMR- und RDAC-Port eines Paars antworten nur der IP der Sitzung, der das Paar gehört (RYSEN beantwortet jedes 00 mit 41).
+- Ein abgelehnter Repeater wird einmal je Quell-IP protokolliert, ein voller Vorrat einmal, bis wieder ein Paar frei ist (ein abgelehnter Repeater versucht es alle paar Sekunden).
+- Wie lange nach einer Dienst-Aushandlung die zweite Anmeldung noch als erwartete Folge gilt, ist `IDENTITY_WAIT_S` (10 s, RYSEN: eine wörtliche 10).
+- Eine erneute Anmeldung bekommt einen frischen RDAC-Zustand: der Transaktionszähler beginnt wieder bei seiner ersten Abfragenummer, und keine Repeater-ID der alten Sitzung bleibt (RYSEN setzt nur Schritt und Metadaten zurück).
+- Ein RDAC-Austausch, der innerhalb der Wartezeit keine ID gebracht hat, beginnt mit dem nächsten 00 neu (RYSEN erst bei einer neuen Anmeldung).
+- In RDAC-Schritt 3 geht nichts hinaus, bevor der Master die ID geprüft hat (RYSEN sendet `RDAC_STEP3_REQUEST`, bevor es einen abgelehnten Peer entfernt).
+- Sprache, bevor die Repeater-ID bekannt ist, wird vor der Übersetzung verworfen, damit kein Stream ohne ID öffnet, und einmal je Sitzung protokolliert (RYSEN übersetzt zuerst und warnt einmal je Master).
+- Keine ACL-Prüfungen bei Sprache: urfds Gatekeeper und `BlockProtocols` entscheiden. Ein Einzelruf geht wie bei IPSC an den Kern, der ihn für Dial-a-TG behält.
+- SMS und Daten werden in beide Richtungen verworfen (kein Ziel; RYSEN übersetzt sie). Unbekannte Sprachpakete gehen nur an `Debug`, ohne JSONL-Mitschnittdatei; Wake-up- und Hytera-Sync-Bursts, Duplikate und ein Terminator ohne seinen Stream bleiben still.
+- Gesprächsgrenze eingehend: ein Sprung der Leitungs-Sequenz um mehr als `INBOUND_SEQ_GAP` (50) Pakete in eine der Richtungen beendet den Ruf auf diesem Slot (RYSEN vergleicht nur auf Gleichheit). Ein Header nach Sprache desselben Rufs oder nach einer solchen Lücke öffnet einen neuen Stream.
+- Late Entry: ein Sprach-Burst ohne den offenen Stream seines Rufs öffnet einen neuen Stream (RYSEN verwirft ihn). Ausgehend gibt es keinen Late Join (urfd hat kein solches Signal): ein Stream ohne seinen Header nimmt den Weg ohne Header.
+- Ausgabe-Lücke: RYSEN beendet nie einen ausgehenden Ruf, der seinen Terminator verloren hat. Nach 1,6 s ohne DMRD auf dem Slot (urfds Stream-Timeout) tastet ein synthetisierter Terminator den Repeater sofort ab, und der Slot des Pacers beginnt neu.
+- Pacer: `mark_active` und das Argument `jitter_depth` von `enqueue` entfallen (RYSEN nutzt sie nur für Daten und Late Join). Es gibt keinen Reactor: `Enqueue` und `Poll` bekommen die Uhrzeit.
+- `Drop` (der Entfernen-Knopf des Admins) und `Reconfigure` (ein Reload: Zulassungslisten, Timeout, Identitäten) haben kein Gegenstück in RYSEN, das seine Konfiguration einmal liest.
+- Das RDAC-Rufzeichen des Repeaters ist sein urfd-Rufzeichen vor der DMR-ID-Datenbank, und der Gatekeeper prüft es.
+- Nicht portierte RYSEN-Tests: die SMS- und Daten-Tests (`private_sms_csbk_is_sent_to_repeater`, `obp_sms_*`, `hotspot_sms_*`, `trace_skips_voice_hex_and_logs_sms`, `private_sms_is_dispatched_not_dumped`, `pd685g_hsms_34_block_is_translated_not_dumped`, `private_sms_hello_maps_csbk_header_and_blocks`, `second_sms_from_same_radios_gets_a_new_stream`, `private_sms_long_grows_data_blocks`, `sms_round_trip_keeps_captured_slot_types`), die Late-Join-Tests (`midstream_join_*`, `midstream_join_replaces_stale_queue_and_buffers_three_bursts`), die Proxy-Steuerungs- und Selfcare-Tests, die Isolate- und Explicit-Triple-Tests aus `test_hytera_proxy.py` und die Nur-Gruppen-Sperre von `encode_group`. Aus `voice_without_header_is_dropped` wurde `voice_without_header_opens_late_entry_stream`.
 
 ## Marken
 
 Motorola, MOTOTRBO und IP Site Connect sind Marken der Motorola Trademark
-Holdings, LLC. Hytera ist eine Marke der Hytera Communications Corporation
-Limited. Die Namen sagen nur, mit welchen Geräten das Plugin arbeitet. Dieses
+Holdings, LLC. Hytera, IP Multi-Site Connect und die Repeater-Modelle RD985,
+RD625 und HR1065 sind Marken der Hytera Communications Corporation Limited. Die
+Namen sagen nur, mit welchen Geräten die Plugins arbeiten. Dieses
 Projekt ist mit keinem der beiden Unternehmen verbunden und wird von ihnen
 weder empfohlen noch unterstützt.
 
