@@ -122,6 +122,9 @@ private:
     std::array<Clock, 3> m_DelNextSlot{};
     std::array<int, 3> m_DelConsecSynth{};
     std::array<std::optional<Clock>, 3> m_DelWaitFrom;   // since when an empty slot waits for its burst
+    std::array<int, 3> m_DelPosOffset{};                 // wire superframe position minus the DMRD's
+    std::array<Clock, 3> m_DelLastArrival{};             // when the last voice burst came from urfd
+    int LateBy(int ts) const;
     std::array<std::optional<SPendingTerm>, 3> m_DelPendingTerm;
     std::array<uint16_t, 3> m_DelRtpSeq{};
     std::array<uint32_t, 3> m_DelRtpTs{};

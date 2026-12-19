@@ -217,7 +217,11 @@ int DmrdVoicePosition(uint8_t frameType, uint8_t dtype)
 // one (the reactor's, here the protocol thread's wake-up, a millisecond or two) adds up: the wire ran at some
 // 62 ms a burst, slower than a real-time source, and a long call lost whole superframes to the delivery
 // backlog bound. After a stall of a slot or more it still counts from now, never sending overdue slots back
-// to back.
+// to back. The price: a slot late by L (0 < L < 60 ms) is followed by the next one after 60 ms - L, so from
+// 30 ms of lateness on that burst moves up by more than half a slot, down to 1 ms after it at 59 ms; RYSEN's
+// rule avoids that compression on purpose. It is acceptable: the wake-up lateness is normally 1-2 ms (the
+// task loop waits at least 1 ms), a stall of tens of ms is rare, and a repeater takes one early burst as
+// jitter, while the drift of RYSEN's rule cost whole superframes in every long call.
 Clock PacedNextDeadline(Clock previous, Clock now)
 {
     if (now >= previous + SLOT_INTERVAL_S)
@@ -251,6 +255,7 @@ void CIpscVoice::InitOutboundDeliveryState()
         m_DelNextSlot[ts] = 0.0;
         m_DelConsecSynth[ts] = 0;
         m_DelWaitFrom[ts].reset();
+        m_DelPosOffset[ts] = 0;
         m_DelPendingTerm[ts].reset();
         m_DelRtpSeq[ts] = 0;
         m_DelRtpTs[ts] = 0;
@@ -540,6 +545,15 @@ void CIpscVoice::Send(const Bytes &pkt) const
         m_Send(pkt);
 }
 
+// how many slots ago the burst at the head of the queue was due, when its slot went out as silence (else 0)
+int CIpscVoice::LateBy(int ts) const
+{
+    if (m_DelBuf[ts].empty() || m_DelConsecSynth[ts] == 0)
+        return 0;
+    const int back = (m_DelBurstPos[ts] - (m_DelBuf[ts].front().pos + m_DelPosOffset[ts]) % 6 + 6) % 6;
+    return back >= 1 && back <= std::min(m_DelConsecSynth[ts], 5) ? back : 0;
+}
+
 void CIpscVoice::DeliverSlot(int ts, Clock now)
 {
     const int pos = m_DelBurstPos[ts];
@@ -549,23 +563,23 @@ void CIpscVoice::DeliverSlot(int ts, Clock now)
         return;
     }
 
-    // deviation from ipsc_voice.py: a burst whose slot already went out as silence is dropped, so the bursts
-    // behind it keep their positions. RYSEN keeps it at the head of the queue, where it blocks every later
-    // burst until MAX_SYNTH_BURSTS ends the call and the queue is thrown away. A burst counts as late when
-    // its position lies at most as many slots back as went out as silence in a row.
-    while (!m_DelBuf[ts].empty() && m_DelConsecSynth[ts] > 0)
+    // deviation from ipsc_voice.py: a burst whose slot already went out as silence re-anchors the call on it.
+    // It goes out now, in the next wire position, and every later burst keeps its distance to it (an offset
+    // between the DMRD's superframe position and the wire's, so the wire still runs A..F); the cadence counts
+    // from now. RYSEN keeps the burst at the head of the queue, where it blocks every later burst until
+    // MAX_SYNTH_BURSTS ends the call: a source whose delay jumps by more than the buffered slots (a hotspot on
+    // a mobile network, a tcd hiccup, urfd's echo a little slower than real time) had its call cut in two.
+    // The silence slots stay in the call, no audio is lost and no new HEAD or call seq goes out.
+    bool reanchored = false;
+    if (const int late = LateBy(ts))
     {
-        const int back = (pos - int(m_DelBuf[ts].front().pos) + 6) % 6;
-        if (back == 0 || back > m_DelConsecSynth[ts])
-            break;
-        m_DelBuf[ts].pop_front();
+        m_DelPosOffset[ts] = (m_DelPosOffset[ts] + late) % 6;
+        reanchored = true;
     }
 
     // deviation from ipsc_voice.py: the first empty slot waits up to one slot for its burst before it goes
-    // out as silence, so a source a little slower than 60 ms per burst (urfd's echo, another clock) or a burst
-    // late on the network slips the cadence instead of losing its slot; RYSEN sends silence at once, and with
-    // a slower source every later burst then comes after its slot. Once silence went out the cadence holds,
-    // so a source that vanished still ends after MAX_SYNTH_BURSTS slots.
+    // out as silence, so a source a little slower than 60 ms per burst or a burst late on the network slips
+    // the cadence instead of a silence slot going out. RYSEN sends silence at once.
     if (m_DelBuf[ts].empty() && m_DelConsecSynth[ts] == 0)
     {
         if (!m_DelWaitFrom[ts])
@@ -577,11 +591,11 @@ void CIpscVoice::DeliverSlot(int ts, Clock now)
             return;
         }
     }
-    const bool waited = m_DelWaitFrom[ts].has_value();
+    const bool moved = reanchored || m_DelWaitFrom[ts].has_value();
     m_DelWaitFrom[ts].reset();
 
     std::optional<SQueued> queued;
-    if (!m_DelBuf[ts].empty() && m_DelBuf[ts].front().pos == pos)
+    if (!m_DelBuf[ts].empty() && (m_DelBuf[ts].front().pos + m_DelPosOffset[ts]) % 6 == pos)
     {
         queued = m_DelBuf[ts].front();
         m_DelBuf[ts].pop_front();
@@ -589,7 +603,10 @@ void CIpscVoice::DeliverSlot(int ts, Clock now)
 
     if (!queued)
     {
-        if (++m_DelConsecSynth[ts] >= MAX_SYNTH_BURSTS)
+        // deviation from ipsc_voice.py: the call ends after OUTBOUND_GAP_TIMEOUT_S without any burst (urfd's
+        // stream timeout), not after MAX_SYNTH_BURSTS silence slots, which cut a call whose source fell behind
+        ++m_DelConsecSynth[ts];
+        if (now - m_DelLastArrival[ts] >= OUTBOUND_GAP_TIMEOUT_S - 1e-9)
         {
             SynthesizeStreamTerm(ts);
             return;
@@ -602,16 +619,21 @@ void CIpscVoice::DeliverSlot(int ts, Clock now)
     const uint32_t src = Get24(&lc[6]);
     const uint32_t dst = Get24(&lc[3]);
     const uint8_t callInfo = ts == 2 ? TS_CALL_MSK : 0x00;
+    // the DMRD's embedded LC fragments fit their own position only: with an offset the superframe takes the
+    // voice LC (a null fragment makes TxEmb choose it); a superframe already begun with the DMRD's fragments
+    // has a silence slot with a null one anyway
+    const Frag dmrdEmb = queued && m_DelPosOffset[ts] == 0 ? queued->emb : Frag{};
     const Bytes payload = BuildSlotVoicePayload(ts, pos, queued ? queued->ambe : AmbeSilenceIpsc(),
-                                                TxEmb(m_DelEmbSrc[ts], m_DelEmbLc[ts], pos, queued ? queued->emb : Frag{}), lc);
+                                                TxEmb(m_DelEmbSrc[ts], m_DelEmbLc[ts], pos, dmrdEmb), lc);
     m_DelRtpTs[ts] += 480;
     const auto rtp = NextRtpHdr(ts, 0x5d);
     Send(BuildVoice(OutboundOpcode(ts), src, dst, callInfo, rtp, payload, m_DelStreamId[ts], m_DelPrivate[ts]));
 
     m_DelBurstPos[ts] = (pos + 1) % 6;
     // never catch up by firing overdue slots back to back after a late poll: keep the 60 ms wire cadence
-    // and let the ordered queue absorb the delay; a slot that waited for its burst moves the cadence
-    m_DelNextSlot[ts] = waited ? now + SLOT_INTERVAL_S : PacedNextDeadline(m_DelNextSlot[ts], now);
+    // and let the ordered queue absorb the delay; a slot that waited for its burst, or a call re-anchored on a
+    // late one, moves the cadence
+    m_DelNextSlot[ts] = moved ? now + SLOT_INTERVAL_S : PacedNextDeadline(m_DelNextSlot[ts], now);
     ArmDeliveryTimer(ts, now);
 }
 
@@ -656,7 +678,10 @@ void CIpscVoice::TrimDeliveryBacklog(int ts)
             queue.pop_front();
     }
     if (!queue.empty())
+    {
         m_DelBurstPos[ts] = queue.front().pos;
+        m_DelPosOffset[ts] = 0;
+    }
 }
 
 void CIpscVoice::SynthesizeStreamTerm(int ts)
@@ -676,6 +701,7 @@ void CIpscVoice::ClearDeliveryTs(int ts)
     m_DelBurstPos[ts] = 0;
     m_DelConsecSynth[ts] = 0;
     m_DelWaitFrom[ts].reset();
+    m_DelPosOffset[ts] = 0;
     m_DelPendingTerm[ts].reset();
     m_DelHbpStream[ts].reset();
     m_DelLc[ts].reset();
@@ -718,6 +744,7 @@ void CIpscVoice::HandleOutbound(const SDmrd &d, Clock now)
             m_DelBurstPos[ts] = 0;
             m_DelConsecSynth[ts] = 0;
             m_DelWaitFrom[ts].reset();
+            m_DelPosOffset[ts] = 0;
             m_DelPendingTerm[ts].reset();
             m_DelNextSlot[ts] = 0.0;
             m_DelRtpTs[ts] = 0;
@@ -778,9 +805,10 @@ void CIpscVoice::HandleOutbound(const SDmrd &d, Clock now)
         if (curPos >= 1 && curPos <= 4)
             q.emb = DmrdEmbFragment(d.payload);
         m_DelBuf[ts].push_back(q);
+        m_DelLastArrival[ts] = now;
         TrimDeliveryBacklog(ts);
-        // an empty slot waiting for its burst sends it at once
-        if (m_DelWaitFrom[ts] && m_DelTimer[ts])
+        // an empty slot waiting for its burst, or a burst whose slot went out as silence, goes out at once
+        if (m_DelTimer[ts] && (m_DelWaitFrom[ts] || LateBy(ts)))
             m_DelTimer[ts] = now;
 
         if (!m_DelTimer[ts] && m_DelNextSlot[ts] == 0.0)

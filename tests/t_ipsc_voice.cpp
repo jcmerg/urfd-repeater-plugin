@@ -593,40 +593,6 @@ TEST(short_group_voice_returns_none)
 
 // ---- new tests ----
 
-TEST(pacer_synthesizes_term_after_gap)
-{
-    CIpscVoice tr(MASTER_ID);
-    SSent sent;
-    sent.Attach(tr);
-    tr.HandleOutbound(*Tr(tr, Head(), 2), 0.0);
-    for (int i = 0; i < 3; i++)
-        tr.HandleOutbound(*Tr(tr, Slot(), 2), 0.0);
-    CHECK_EQ(sent.pkts.size(), size_t(1));
-
-    for (int k = 1; k <= 40; k++)
-        tr.Poll(k * SLOT_INTERVAL_S + 1e-9);
-
-    // HEAD, 3 voice, MAX_SYNTH_BURSTS - 1 silence slots, the TERM in place of the last silence slot
-    CHECK_EQ(sent.pkts.size(), size_t(1 + 3 + (MAX_SYNTH_BURSTS - 1) + 1));
-    const auto silence = SilenceIpsc();
-    const size_t sizes[] = {57, 66, 57, 52, 57};   // positions 3, 4, 5, 0, 1
-    for (int i = 0; i < MAX_SYNTH_BURSTS - 1 && 4 + i < int(sent.pkts.size()); i++)
-    {
-        const Bytes &p = sent.pkts[4 + i];
-        CHECK_EQ(p[GV_BURST_TYPE_OFF], SLOT2_VOICE);
-        CHECK_EQ(p.size(), sizes[i]);
-        CHECK(std::equal(silence.begin(), silence.end(), p.begin() + 33));
-    }
-    int terms = 0;
-    for (const auto &p : sent.pkts)
-        if (p[GV_BURST_TYPE_OFF] == VOICE_TERM)
-            terms++;
-    CHECK_EQ(terms, 1);
-    CHECK_EQ(sent.pkts.back().size(), GV_HEAD_LEN);
-    CHECK_EQ(sent.pkts.back()[GV_BURST_TYPE_OFF], VOICE_TERM);
-    CHECK(std::isinf(tr.NextDeadline()));
-}
-
 namespace
 {
 // a voice DMRD of the stream of PktGenHead (TS2) at superframe position pos, its AMBE bits from mark
@@ -710,47 +676,179 @@ TEST(pacer_keeps_cadence_with_late_polls)
     }
 }
 
-// deviation from ipsc_voice.py: a burst that comes after its slot went out as silence (more than one slot
-// late) is dropped; the bursts behind it keep their positions and the call goes on. RYSEN keeps it at the
-// head of the queue, where it blocks the later bursts until MAX_SYNTH_BURSTS ends the call.
-TEST(pacer_drops_burst_that_came_after_its_slot)
+namespace
+{
+// the voice header DMRD's terminator
+SDmrd TermDmrd()
+{
+    SDmrd d = PktGenHead(SRC, DST, PEER, 1, false);
+    d.dtypeVseq = 2;   // HBPF_SLT_VTERM
+    d.payload = BptcBuildBurst(VoiceLc(DST, SRC), 2);
+    return d;
+}
+
+struct STimed
+{
+    std::vector<std::pair<Clock, Bytes>> pkts;
+    Clock now = 0.0;
+    void Attach(CIpscVoice &tr) { tr.SetSend([this](const Bytes &b) { pkts.emplace_back(now, b); }); }
+};
+
+// a HEAD, then voice burst i (superframe position i % 6) at arrivals[i], a TERM at termAt (none if < 0);
+// the poll wakes 1 ms after each deadline
+STimed RunOutbound(const std::vector<Clock> &arrivals, Clock termAt, Clock until)
 {
     CIpscVoice tr(MASTER_ID);
-    SSent sent;
+    STimed sent;
     sent.Attach(tr);
-    tr.HandleOutbound(PktGenHead(SRC, DST, PEER, 1, false), 0.0);
-    tr.HandleOutbound(VoiceDmrd(0, 0x11), 0.0);
-    tr.HandleOutbound(VoiceDmrd(1, 0x22), 0.0);
-    tr.Poll(0.120 + 1e-6);
-    tr.Poll(0.180 + 2e-6);
-    // the slot of position 2 waits until 60 ms after it was due, then goes out as silence
-    for (Clock t = 0.240 + 3e-6; t < 0.300 + 3e-6; t += 0.005)
-        tr.Poll(t);
-    tr.Poll(0.300 + 4e-6);
-    CHECK_EQ(sent.pkts.size(), size_t(4));
-    Clock next = tr.NextDeadline();
-    CHECK(Near(next, 0.360 + 4e-6));
-    tr.HandleOutbound(VoiceDmrd(2, 0x33), 0.310);   // after its slot
-    int pos = 3;
-    for (int i = 0; i < 12; i++, pos = (pos + 1) % 6)
+    tr.HandleOutbound(PktGenHead(SRC, DST, PEER, 1, false), arrivals[0]);
+    size_t fed = 0;
+    bool termed = termAt < 0;
+    for (Clock t = arrivals[0]; t < until; t += 0.0005)
     {
-        tr.HandleOutbound(VoiceDmrd(pos, uint8_t(0x40 + i)), next - 0.01);
-        tr.Poll(next);
-        next = tr.NextDeadline();
+        sent.now = t;
+        while (fed < arrivals.size() && arrivals[fed] <= t + 1e-9)
+        {
+            tr.HandleOutbound(VoiceDmrd(int(fed % 6), uint8_t(fed)), t);
+            fed++;
+        }
+        if (!termed && termAt <= t + 1e-9)
+        {
+            tr.HandleOutbound(TermDmrd(), t);
+            termed = true;
+        }
+        const Clock due = tr.NextDeadline();
+        if (!std::isinf(due) && t >= due + 0.001 - 1e-9)
+            tr.Poll(t);
     }
-    // HEAD, positions 0 and 1, the silence, then the 12 bursts after the late one in their positions
-    CHECK_EQ(sent.pkts.size(), size_t(1 + 2 + 1 + 12));
+    return sent;
+}
+
+struct SCallShape
+{
+    int heads = 0, terms = 0, voice = 0, silence = 0;
+    bool oneSeq = true, positionsInOrder = true, termLast = false;
+};
+
+SCallShape Shape(const STimed &s)
+{
+    SCallShape c;
     const auto silence = SilenceIpsc();
-    const size_t sizes[] = {52, 57, 57, 57, 66, 57};
-    for (size_t i = 1; i < sent.pkts.size(); i++)
+    const size_t sizes[] = {52, 57, 57, 57, 66, 57};   // wire positions A..F
+    int wirePos = 0;
+    for (const auto &e : s.pkts)
     {
-        const Bytes &p = sent.pkts[i];
-        CHECK_EQ(p[GV_BURST_TYPE_OFF], SLOT2_VOICE);
-        CHECK_EQ(p.size(), sizes[(i - 1) % 6]);
-        const bool isSilence = std::equal(silence.begin(), silence.end(), p.begin() + 33);
-        CHECK_EQ(isSilence, i == 3);
+        const Bytes &p = e.second;
+        if (p[5] != s.pkts.front().second[5])
+            c.oneSeq = false;
+        if (p[GV_BURST_TYPE_OFF] == VOICE_HEAD)
+            c.heads++;
+        else if (p[GV_BURST_TYPE_OFF] == VOICE_TERM)
+            c.terms++;
+        else
+        {
+            if (p.size() != sizes[wirePos])
+                c.positionsInOrder = false;
+            wirePos = (wirePos + 1) % 6;
+            if (std::equal(silence.begin(), silence.end(), p.begin() + 33))
+                c.silence++;
+            else
+                c.voice++;
+        }
     }
-    CHECK(!std::isinf(tr.NextDeadline()));
+    c.termLast = !s.pkts.empty() && s.pkts.back().second[GV_BURST_TYPE_OFF] == VOICE_TERM;
+    return c;
+}
+
+// n bursts every period, from burst `from` on each `step` later
+std::vector<Clock> SteppedSource(int n, Clock period, int from, Clock step)
+{
+    std::vector<Clock> a;
+    for (int i = 0; i < n; i++)
+        a.push_back(i * period + (i >= from ? step : 0.0));
+    return a;
+}
+
+// one call, every burst, and no more silence slots than the jump spans plus one
+void CheckOneCall(const std::vector<Clock> &arrivals, Clock step)
+{
+    const STimed s = RunOutbound(arrivals, arrivals.back() + 0.06, arrivals.back() + 1.0);
+    const SCallShape c = Shape(s);
+    CHECK_EQ(c.heads, 1);
+    CHECK_EQ(c.terms, 1);
+    CHECK(c.termLast);
+    CHECK(c.oneSeq);
+    CHECK(c.positionsInOrder);
+    CHECK_EQ(c.voice, int(arrivals.size()));
+    if (c.silence > int(step / SLOT_INTERVAL_S) + 1)
+    {
+        std::printf("  step %.3f s: %d silence slots\n", step, c.silence);
+        CHECK(false);
+    }
+}
+}   // namespace
+
+// deviation from ipsc_voice.py (review of the urfd e2e round): the delay of the source jumps once; the call
+// stays one call (one HEAD, one TERM, one call seq), every burst goes out, the wire positions run A..F on
+// through the silence slots. RYSEN ends it after MAX_SYNTH_BURSTS silence slots and starts a new call.
+TEST(pacer_keeps_the_call_when_the_source_delay_jumps)
+{
+    CheckOneCall(SteppedSource(100, 0.060, 10, 0.190), 0.190);
+    for (const Clock step : {0.030, 0.090, 0.150, 0.170, 0.250, 0.500, 1.000, 1.500})
+        CheckOneCall(SteppedSource(100, 0.060, 10, step), step);
+}
+
+TEST(pacer_keeps_the_call_when_a_slow_source_jumps)
+{
+    // a 61 ms source has drained the jitter buffer by burst 60
+    CheckOneCall(SteppedSource(100, 0.061, 60, 0.130), 0.130);
+    CheckOneCall(SteppedSource(100, 0.061, 60, 0.400), 0.400);
+}
+
+// the silence slots of a jump stay in the call; the burst after them goes out at once, the cadence counts
+// from it
+TEST(pacer_reanchors_on_the_late_burst)
+{
+    const auto arrivals = SteppedSource(30, 0.060, 10, 0.190);
+    const STimed s = RunOutbound(arrivals, -1, 4.0);
+    const SCallShape c = Shape(s);
+    CHECK(c.silence >= 1);
+    CHECK_EQ(c.voice, 30);
+    // the late burst 10 goes out within 2 ms of its arrival, the next ones 60 ms apart
+    const auto silence = SilenceIpsc();
+    size_t i = 0;
+    int voiceSeen = 0;
+    for (; i < s.pkts.size(); i++)
+    {
+        const Bytes &p = s.pkts[i].second;
+        if (p[GV_BURST_TYPE_OFF] == SLOT2_VOICE && !std::equal(silence.begin(), silence.end(), p.begin() + 33))
+            if (++voiceSeen == 11)
+                break;
+    }
+    CHECK(i < s.pkts.size());
+    if (i + 2 < s.pkts.size())
+    {
+        CHECK(s.pkts[i].first - arrivals[10] < 0.002);
+        CHECK(std::fabs(s.pkts[i + 1].first - s.pkts[i].first - 0.060) < 0.002);
+    }
+}
+
+// deviation from ipsc_voice.py: after OUTBOUND_GAP_TIMEOUT_S (urfd's stream timeout) without any burst the
+// call ends with a synthesized TERM, not after MAX_SYNTH_BURSTS silence slots
+TEST(pacer_synthesizes_term_after_gap)
+{
+    const STimed s = RunOutbound({0.0, 0.0, 0.0}, -1, 3.0);
+    const SCallShape c = Shape(s);
+    CHECK_EQ(c.heads, 1);
+    CHECK_EQ(c.voice, 3);
+    CHECK_EQ(c.terms, 1);
+    CHECK(c.termLast);
+    CHECK(c.positionsInOrder);
+    CHECK(c.silence > 20);
+    const Clock termAt = s.pkts.back().first;
+    CHECK(termAt >= OUTBOUND_GAP_TIMEOUT_S);
+    CHECK(termAt < OUTBOUND_GAP_TIMEOUT_S + SLOT_INTERVAL_S + 0.002);
+    CHECK_EQ(s.pkts.back().second.size(), GV_HEAD_LEN);
 }
 
 namespace
