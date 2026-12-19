@@ -1,4 +1,5 @@
-// The callsign of a repeater that is not in the DMR ID database
+// The callsign of a repeater: its own one (Hytera RDAC), else one for an ID that is
+// not in the DMR ID database
 //
 // Copyright (C) 2026 Jens-Christian Merg (DL4JC)
 // Licensed under the GNU General Public License v3 or later
@@ -6,6 +7,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 
 #include "core/Ns.h"
@@ -20,5 +22,10 @@ constexpr size_t REPEATER_CALLSIGN_MAX = 7;
 //   RPT<id> for ids up to 4 digits, R<id> up to 6 digits, else
 //   <S..Z><5 base36 digits><id % 10>: the letter and the base36 digits are id / 10
 std::string RepeaterCallsignText(uint32_t id);
+
+// a repeater's own callsign (Hytera RDAC) as an urfd callsign: trimmed and upper-cased,
+// 3 to 7 letters and digits, at least one digit, not three digits first, at most
+// 3 letters after the last digit (urfd cuts N0CALL to N0CAL); else nothing
+std::optional<std::string> RepeaterCallsignFromVendor(const std::string &text);
 
 RPT_NS_END

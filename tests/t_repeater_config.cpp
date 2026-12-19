@@ -1,7 +1,7 @@
-// [IPSC] list and option parsing
+// [IPSC] and [Hytera] list and option parsing
 #include "tests/check.h"
 
-#include "ipsc/IpscConfig.h"
+#include "core/RepeaterConfig.h"
 
 using namespace RPT_NS;
 
@@ -56,4 +56,16 @@ TEST(config_repeater_statics)
     CHECK(!ParseRepeaterStatics("TS1=", tgs, bad));
     CHECK(!ParseRepeaterStatics("9001", tgs, bad));
     CHECK(!ParseRepeaterStatics("TS1=123456789", tgs, bad));
+}
+
+TEST(config_text_helpers)
+{
+    CHECK_EQ(Trim(" \tQ0APA \t"), std::string("Q0APA"));
+    CHECK_EQ(Trim("  "), std::string());
+    CHECK_EQ(Upper("q0apb,ts1"), std::string("Q0APB,TS1"));
+    CHECK(AllDigits("123456"));
+    CHECK(AllDigits("12345678", 8));
+    CHECK(!AllDigits("123456789", 8));
+    CHECK(!AllDigits(""));
+    CHECK(!AllDigits("12a"));
 }

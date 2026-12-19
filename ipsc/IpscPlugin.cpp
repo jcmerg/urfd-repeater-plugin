@@ -4,20 +4,19 @@
 // Copyright (C) 2026 Jens-Christian Merg (DL4JC)
 // Licensed under the GNU General Public License v3 or later
 
-#include <algorithm>
-#include <cctype>
+#include <array>
+#include <cstdint>
 #include <iostream>
-#include <map>
-#include <set>
-#include <vector>
+#include <string>
 
 #include "Reflector.h"
 #include "Global.h"
 #include "Plugin.h"
+#include "core/RepeaterConfig.h"
+#include "core/RepeaterIni.h"
 #include "core/Version.h"
 
 #include "ipsc/IpscAuth.h"
-#include "ipsc/IpscConfig.h"
 #include "ipsc/IpscProtocol.h"
 
 RPT_NS_BEGIN
@@ -63,51 +62,19 @@ RPT_NS_BEGIN
 ////////////////////////////////////////////////////////////////////////////////////////
 // [IPSC]
 
-namespace
-{
-bool AllDigits(const std::string &s, size_t maxLen)
-{
-	return !s.empty() && s.size() <= maxLen && std::all_of(s.begin(), s.end(), [](unsigned char c) { return std::isdigit(c) != 0; });
-}
-
-std::string Upper(std::string s)
-{
-	std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return char(std::toupper(c)); });
-	return s;
-}
-
-// "<Module>[,TS1|TS2]" of a TG line, as [MMDVM]
-bool IsTGValue(const CConfigure &cfg, const std::string &value)
-{
-	if (value.empty() || !std::isupper((unsigned char)value[0]) || std::string::npos == cfg.GetString(g_Keys.modules.modules).find(value[0]))
-		return false;
-	if (value.size() == 1)
-		return true;
-	const std::string ts = Upper(value.substr(1));
-	return ts == ",TS1" || ts == ",TS2";
-}
-}	// namespace
-
 bool CIpscPlugin::Configure(CConfigure &cfg, const CIniSection &section)
 {
 	const std::string err = std::string("ERROR: [") + IPSC_NAME + "] ";
 	bool rval = false;
+	CRepeaterIni ini(IPSC_PREFIX, IPSC_NAME);
 
 	cfg.Set(IpscKeys::enable, false);
 	cfg.Set(IpscKeys::port, 56002u);
 	cfg.Set(IpscKeys::requireauth, true);
-	cfg.Set(IpscKeys::katimeout, 60u);
 	// deviation from ipsc_master.py: MAX_PEERS defaults to 1 there; one master here serves many repeaters (star topology)
 	cfg.Set(IpscKeys::maxrepeaters, 64u);
 	cfg.Set(IpscKeys::tsprefer, false);
-	cfg.Set(IpscKeys::talkeralias, true);
-	cfg.Set(IpscKeys::dyntimeout, unsigned(DMRMMDVM_DYNAMIC_TIMEOUT));
-	cfg.Set(IpscKeys::debug, false);
-
-	std::string autoTGs;
-	std::map<uint32_t, std::string> tgs;	// TG<n> = <Module>[,TS<1|2>]
-	std::map<uint32_t, std::string> repeaters;	// Repeater<id> = TS1=..;TS2=..
-	std::vector<std::string> badTGs;	// checked when the protocol is on
+	ini.SetDefaults(cfg);
 
 	for (const auto &[key, value] : section)
 	{
@@ -126,89 +93,15 @@ bool CIpscPlugin::Configure(CConfigure &cfg, const CIniSection &section)
 			cfg.Set(IpscKeys::authkey, value);
 		else if (key == "RequireAuth")
 			cfg.Set(IpscKeys::requireauth, IS_TRUE(value[0]));
-		else if (key == "AllowedIds")
-			cfg.Set(IpscKeys::allowedids, value);
-		else if (key == "AllowedIps")
-			cfg.Set(IpscKeys::allowedips, value);
-		else if (key == "KeepaliveTimeout")
-			cfg.Set(IpscKeys::katimeout, CConfigure::ParseUnsigned(value, "IPSC KeepaliveTimeout", 10, 600, 60));
 		else if (key == "MaxRepeaters")
 			cfg.Set(IpscKeys::maxrepeaters, CConfigure::ParseUnsigned(value, "IPSC MaxRepeaters", 1, 1024, 64));
 		else if (key == "TsPreferCallInfo")
 			cfg.Set(IpscKeys::tsprefer, IS_TRUE(value[0]));
-		else if (key == "TalkerAlias")
-			cfg.Set(IpscKeys::talkeralias, IS_TRUE(value[0]));
-		else if (key == "DynamicTimeout")	// minutes, 0 = never, as [MMDVM]
-			cfg.Set(IpscKeys::dyntimeout, CConfigure::ParseUnsigned(value, "IPSC DynamicTimeout", 0, 1440, DMRMMDVM_DYNAMIC_TIMEOUT));
-		else if (key == "FallbackDmrId")
-			cfg.Set(IpscKeys::fallbackid, CConfigure::ParseUnsigned(value, "IPSC FallbackDmrId", 0, 999999999, 0));
-		else if (key == "BlockProtocols")
-			cfg.Set(IpscKeys::blockprotos, value);
-		else if (key == "Debug")
-			cfg.Set(IpscKeys::debug, IS_TRUE(value[0]));
-		else if (key == "TGs")
-			autoTGs = value;
-		else if (key.compare(0, 2, "TG") == 0)
-		{
-			const std::string n = key.substr(2);
-			if (!AllDigits(n, 8) || std::stoul(n) == 0)
-			{
-				std::cerr << err << key << ": a TG has 1 to 8 digits" << std::endl;
-				rval = true;
-			}
-			else if (!IsTGValue(cfg, value))
-				badTGs.push_back(key + " = " + value);
-			else
-				tgs[uint32_t(std::stoul(n))] = std::string(1, value[0]) + (value.size() > 1 ? Upper(value.substr(1)) : std::string());
-		}
-		else if (key.compare(0, 8, "Repeater") == 0)
-		{
-			std::set<uint32_t> id;
-			std::string bad;
-			if (!ParseIdList(key.substr(8), id, bad) || id.size() != 1)
-			{
-				std::cerr << err << key << ": a repeater is Repeater<id> with its DMR ID" << std::endl;
-				rval = true;
-			}
-			else
-				repeaters[*id.begin()] = value;
-		}
-		else
+		else if (!ini.Key(cfg, key, value, rval))
 			std::cerr << "WARNING: [" << IPSC_NAME << "] " << key << " is no setting; ignored" << std::endl;
 	}
-
-	// TGs = auto[,TS1|TS2]: every module with a talkgroup ([Modules] TG<M>), on TS2
-	// unless named; a TG line of the module or of the number wins, as [MMDVM]
-	if (!autoTGs.empty())
-	{
-		std::string v;
-		for (char c : autoTGs)
-			if (c != ' ')
-				v += char(std::tolower((unsigned char)c));
-		std::string ts = "TS2";
-		if (v == "auto,ts1")
-			ts = "TS1";
-		else if (v != "auto" && v != "auto,ts2")
-		{
-			std::cerr << err << "TGs = " << autoTGs << ": only auto, auto,TS1 or auto,TS2 is known" << std::endl;
-			rval = true;
-			ts.clear();
-		}
-		if (!ts.empty())
-		{
-			for (char m : cfg.GetString(g_Keys.modules.modules))
-			{
-				const unsigned tg = cfg.GetModuleTG(m);
-				const bool mapped = std::any_of(tgs.begin(), tgs.end(), [m](const auto &e) { return e.second[0] == m; });
-				if (tg && !mapped && !tgs.count(tg))
-					tgs[tg] = std::string(1, m) + "," + ts;
-			}
-		}
-	}
-	for (const auto &[tg, value] : tgs)
-		cfg.Set(IpscKeys::tg + std::to_string(tg), value);
-	for (const auto &[id, value] : repeaters)
-		cfg.Set(IpscKeys::repeater + std::to_string(id), value);
+	if (ini.Finish(cfg))
+		rval = true;
 
 	if (!cfg.GetBoolean(IpscKeys::enable))
 		return rval;
@@ -232,40 +125,8 @@ bool CIpscPlugin::Configure(CConfigure &cfg, const CIniSection &section)
 		std::cerr << err << "no AuthKey: set one (the repeaters' IPSC authentication key), or RequireAuth = false to let repeaters in without" << std::endl;
 		rval = true;
 	}
-	std::string bad;
-	std::set<uint32_t> ids;
-	if (cfg.Contains(IpscKeys::allowedids) && !ParseIdList(cfg.GetString(IpscKeys::allowedids), ids, bad))
-	{
-		std::cerr << err << "AllowedIds: " << bad << " is no DMR ID" << std::endl;
+	if (ini.Check(cfg))
 		rval = true;
-	}
-	if (cfg.Contains(IpscKeys::allowedips) && !ParseIpv4List(cfg.GetString(IpscKeys::allowedips), ids, bad))
-	{
-		std::cerr << err << "AllowedIps: " << bad << " is no IPv4 address" << std::endl;
-		rval = true;
-	}
-	for (const auto &t : badTGs)
-	{
-		std::cerr << err << t << ": a TG is <Module>[,TS1|TS2] with a configured module" << std::endl;
-		rval = true;
-	}
-	// a repeater's static TGs must be in the TG map
-	for (const auto &[id, value] : repeaters)
-	{
-		std::vector<uint32_t> list;
-		if (!ParseRepeaterStatics(value, list, bad))
-		{
-			std::cerr << err << "Repeater" << id << ": " << bad << " does not fit TS1=<tg>[,<tg>];TS2=<tg>[,<tg>]" << std::endl;
-			rval = true;
-			continue;
-		}
-		for (uint32_t tg : list)
-			if (!tgs.count(tg))
-			{
-				std::cerr << err << "Repeater" << id << ": TG" << tg << " is not in the TG map (TG<n> or TGs = auto)" << std::endl;
-				rval = true;
-			}
-	}
 	return rval;
 }
 

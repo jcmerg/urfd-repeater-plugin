@@ -1,8 +1,14 @@
-// The callsign of a repeater that is not in the DMR ID database
+// The callsign of a repeater: its own one (Hytera RDAC), else one for an ID that is
+// not in the DMR ID database
 //
 // Copyright (C) 2026 Jens-Christian Merg (DL4JC)
 // Licensed under the GNU General Public License v3 or later
 #include "core/RepeaterCallsign.h"
+
+#include <algorithm>
+#include <cctype>
+
+#include "core/RepeaterConfig.h"
 
 RPT_NS_BEGIN
 
@@ -28,6 +34,23 @@ std::string RepeaterCallsignText(uint32_t id)
     }
     text[0] = char('S' + q);   // q <= 7: S .. Z
     return text;
+}
+
+std::optional<std::string> RepeaterCallsignFromVendor(const std::string &text)
+{
+    const std::string cs = Upper(Trim(text));
+    if (cs.size() < 3 || cs.size() > REPEATER_CALLSIGN_MAX)
+        return std::nullopt;
+    if (!std::all_of(cs.begin(), cs.end(), [](unsigned char c) { return std::isdigit(c) || (c >= 'A' && c <= 'Z'); }))
+        return std::nullopt;
+    // urfd's CCallsign::IsValid: the first three not all digits
+    if (AllDigits(cs.substr(0, 3)))
+        return std::nullopt;
+    // urfd's SetCallsign keeps 3 letters after the last digit
+    const size_t last = cs.find_last_of("0123456789");
+    if (last == std::string::npos || cs.size() - 1 - last > 3)
+        return std::nullopt;
+    return cs;
 }
 
 RPT_NS_END

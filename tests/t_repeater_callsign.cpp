@@ -78,3 +78,25 @@ TEST(repeater_callsign_unique)
     }
     CHECK(ok);
 }
+
+TEST(callsign_from_vendor)
+{
+    const auto a = RepeaterCallsignFromVendor("q0apa");
+    CHECK(a.has_value());
+    if (a)
+        CHECK_EQ(*a, std::string("Q0APA"));
+    const auto b = RepeaterCallsignFromVendor(" Q0APB ");
+    CHECK(b.has_value());
+    if (b)
+        CHECK_EQ(*b, std::string("Q0APB"));
+    const auto c = RepeaterCallsignFromVendor("DB0ABC");
+    CHECK(c.has_value());
+    if (c)
+    {
+        CHECK_EQ(*c, std::string("DB0ABC"));
+        CHECK(ValidUrfd(*c));
+    }
+    // urfd cuts N0CALL to N0CAL: 4 letters after the last digit are no callsign of its own
+    for (const char *wrong : {"N0CALL", "N0ABCD", "123ABC", "Q0APAXXX", "RPT", "", "Q0 APA", "Q0-APA"})
+        CHECK(!RepeaterCallsignFromVendor(wrong).has_value());
+}

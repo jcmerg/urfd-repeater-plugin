@@ -27,6 +27,7 @@
 #include <algorithm>
 #include <cctype>
 #include <iostream>
+#include <mutex>
 #include <sstream>
 
 #include "Global.h"
@@ -186,8 +187,30 @@ std::shared_ptr<CRepeaterClient> CRepeaterDmrProtocol::FindRepeater(CClients *cl
 	return nullptr;
 }
 
-CCallsign CRepeaterDmrProtocol::RepeaterCallsign(uint32_t rptrId)
+CCallsign CRepeaterDmrProtocol::RepeaterCallsign(uint32_t rptrId) const
 {
+	std::string vendor;
+	{
+		std::lock_guard<std::mutex> lock(m_VendorMutex);
+		const auto it = m_VendorCallsigns.find(rptrId);
+		if ( it != m_VendorCallsigns.end() )
+			vendor = it->second;
+	}
+	return RepeaterCallsign(rptrId, vendor);
+}
+
+CCallsign CRepeaterDmrProtocol::RepeaterCallsign(uint32_t rptrId, const std::string &vendorCallsign)
+{
+	// deviation from DMRMMDVMProtocol.cpp: the repeater's own callsign (Hytera RDAC)
+	// comes first, as long as urfd takes it as it is
+	if ( const auto own = RepeaterCallsignFromVendor(vendorCallsign) )
+	{
+		CCallsign cs;
+		cs.SetCallsign(*own, false);
+		cs.SetDmrid(rptrId, false);
+		if ( cs.IsValid() )
+			return cs;
+	}
 	// as a hotspot's login: the DMR ID database, the base of an extended id
 	CCallsign cs;
 	cs.SetDmrid(rptrId, true);
@@ -207,19 +230,28 @@ CCallsign CRepeaterDmrProtocol::RepeaterCallsign(uint32_t rptrId)
 // deviation from DMRMMDVMProtocol.cpp: the login (RPTL/RPTK, auth) and the
 // options (RPTO) of a hotspot are the vendor layer's; what they do to urfd,
 // the gatekeeper, the client (a stale one at another address replaced, its
-// slots kept) and its static TGs, is done here
-std::shared_ptr<CRepeaterClient> CRepeaterDmrProtocol::AddRepeater(uint32_t rptrId, const CIp &Ip, const std::string &statics)
+// slots kept) and its static TGs, is done here. The repeater's own callsign is
+// taken on every call; a client whose callsign changes is replaced as well
+std::shared_ptr<CRepeaterClient> CRepeaterDmrProtocol::AddRepeater(uint32_t rptrId, const CIp &Ip, const std::string &statics, const std::string &vendorCallsign)
 {
-	const CCallsign Callsign = RepeaterCallsign(rptrId);
+	const CCallsign Callsign = RepeaterCallsign(rptrId, vendorCallsign);
 	if ( !g_GateKeeper.MayLink(Callsign, Ip, GetProtocolType()) )
 		return nullptr;
+	{
+		// what RepeaterCallsign gives from now on, for the client below and the headers
+		std::lock_guard<std::mutex> lock(m_VendorMutex);
+		if ( vendorCallsign.empty() )
+			m_VendorCallsigns.erase(rptrId);
+		else
+			m_VendorCallsigns[rptrId] = vendorCallsign;
+	}
 
 	// a talking client is a master and can't be removed: end its stream first
 	CIp staleIp;
 	bool stale = false;
 	{
 		auto old = FindRepeater(g_Reflector.GetClients(), rptrId);
-		if ( old && !(old->GetIp() == Ip) )
+		if ( old && !(old->GetIp() == Ip && old->GetCallsign().HasSameCallsign(Callsign)) )
 		{
 			staleIp = old->GetIp();
 			stale = true;
@@ -235,7 +267,7 @@ std::shared_ptr<CRepeaterClient> CRepeaterDmrProtocol::AddRepeater(uint32_t rptr
 
 	CClients *clients = g_Reflector.GetClients();
 	auto client = FindRepeater(clients, rptrId);
-	if ( client && client->GetIp() == Ip )
+	if ( client && client->GetIp() == Ip && client->GetCallsign().HasSameCallsign(Callsign) )
 	{
 		client->Alive();
 	}
@@ -245,7 +277,10 @@ std::shared_ptr<CRepeaterClient> CRepeaterDmrProtocol::AddRepeater(uint32_t rptr
 		auto newClient = std::make_shared<CRepeaterClient>(Callsign, Ip, GetProtocolType(), m_Name.c_str(), rptrId);
 		if ( client )
 		{
-			std::cout << m_Name << ": replacing stale " << client->GetCallsign() << " at " << client->GetIp() << " with " << Ip << std::endl;
+			if ( client->GetIp() == Ip )
+				std::cout << m_Name << ": replacing " << client->GetCallsign() << " at " << Ip << ", its callsign is " << Callsign << " now" << std::endl;
+			else
+				std::cout << m_Name << ": replacing stale " << client->GetCallsign() << " at " << client->GetIp() << " with " << Ip << std::endl;
 			newClient->CopySlots(*client);
 			newClient->Info = client->Info;
 			clients->RemoveClient(client);
@@ -260,6 +295,10 @@ std::shared_ptr<CRepeaterClient> CRepeaterDmrProtocol::AddRepeater(uint32_t rptr
 
 void CRepeaterDmrProtocol::RemoveRepeater(uint32_t rptrId)
 {
+	{
+		std::lock_guard<std::mutex> lock(m_VendorMutex);
+		m_VendorCallsigns.erase(rptrId);
+	}
 	CIp Ip;
 	{
 		auto client = FindRepeater(g_Reflector.GetClients(), rptrId);

@@ -1,8 +1,8 @@
-// The lists and per-repeater options of the [IPSC] section, without urfd
+// The lists and per-repeater options of the [IPSC] and [Hytera] sections, without urfd
 //
 // Copyright (C) 2026 Jens-Christian Merg (DL4JC)
 // Licensed under the GNU General Public License v3 or later
-#include "ipsc/IpscConfig.h"
+#include "core/RepeaterConfig.h"
 
 #include <algorithm>
 #include <cctype>
@@ -10,8 +10,6 @@
 
 RPT_NS_BEGIN
 
-namespace
-{
 std::string Trim(const std::string &s)
 {
     const auto b = s.find_first_not_of(" \t");
@@ -20,11 +18,19 @@ std::string Trim(const std::string &s)
     return s.substr(b, s.find_last_not_of(" \t") - b + 1);
 }
 
-bool AllDigits(const std::string &s)
+std::string Upper(std::string s)
 {
-    return !s.empty() && std::all_of(s.begin(), s.end(), [](unsigned char c) { return std::isdigit(c) != 0; });
+    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return char(std::toupper(c)); });
+    return s;
 }
 
+bool AllDigits(const std::string &s, size_t maxLen)
+{
+    return !s.empty() && s.size() <= maxLen && std::all_of(s.begin(), s.end(), [](unsigned char c) { return std::isdigit(c) != 0; });
+}
+
+namespace
+{
 // a decimal number from 1 to max
 bool Number(const std::string &s, unsigned long long max, uint32_t &v)
 {
@@ -105,8 +111,7 @@ bool ParseRepeaterStatics(const std::string &text, std::vector<uint32_t> &tgs, s
         if (item.empty())
             continue;   // "TS1=9001;" ends with a separator
         const auto eq = item.find('=');
-        std::string key = eq == std::string::npos ? item : Trim(item.substr(0, eq));
-        std::transform(key.begin(), key.end(), key.begin(), [](unsigned char c) { return char(std::toupper(c)); });
+        const std::string key = Upper(eq == std::string::npos ? item : Trim(item.substr(0, eq)));
         if (eq == std::string::npos || (key != "TS1" && key != "TS2"))
         {
             bad = item;

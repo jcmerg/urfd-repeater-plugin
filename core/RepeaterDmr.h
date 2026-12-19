@@ -30,7 +30,9 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <map>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <string>
 #include <unordered_map>
@@ -73,8 +75,12 @@ public:
 	// with this id in place (RemoveRepeater it to drop it). A repeater that
 	// registers again under another id, or another repeater at the address of
 	// one, gets a client of its own: the vendor layer must RemoveRepeater the
-	// old id first, or two clients share the address
-	std::shared_ptr<CRepeaterClient> AddRepeater(uint32_t rptrId, const CIp &, const std::string &statics /*"TS1=..;TS2=.."*/);
+	// old id first, or two clients share the address.
+	// vendorCallsign: the repeater's own callsign (Hytera RDAC), empty if none; it is
+	// taken again on every call, and a client whose callsign changes is replaced
+	// (streams closed, slots and Info kept)
+	std::shared_ptr<CRepeaterClient> AddRepeater(uint32_t rptrId, const CIp &, const std::string &statics /*"TS1=..;TS2=.."*/,
+	                                             const std::string &vendorCallsign = {});
 	void RemoveRepeater(uint32_t rptrId);
 
 	// TG management
@@ -96,8 +102,10 @@ protected:
 
 	// the repeater with this id; the caller holds the clients lock (GetClients)
 	std::shared_ptr<CRepeaterClient> FindRepeater(CClients *, uint32_t rptrId) const;
-	// the callsign of a repeater: from the DMR ID database, else RPT<id>
-	static CCallsign RepeaterCallsign(uint32_t rptrId);
+	// the callsign of a repeater: its own one (AddRepeater's vendorCallsign) if urfd
+	// takes it, else from the DMR ID database, else RPT<id>
+	CCallsign RepeaterCallsign(uint32_t rptrId) const;
+	static CCallsign RepeaterCallsign(uint32_t rptrId, const std::string &vendorCallsign);
 
 	// stream helpers
 	void OnDvHeaderPacketIn(std::unique_ptr<CDvHeaderPacket> &, const CIp &, uint8_t cmd, uint8_t callType, uint8_t slot, uint32_t sourceTG = 0);
@@ -188,6 +196,10 @@ protected:
 		uint32_t zeroFrames = 0;
 	};
 	std::unordered_map<uint16_t, SPendingCall> m_PendingCalls;
+
+	// the repeaters' own callsigns by id (AddRepeater, RemoveRepeater)
+	mutable std::mutex m_VendorMutex;
+	std::map<uint32_t, std::string> m_VendorCallsigns;
 
 	// TG mapping
 	CTGModuleMap m_TGMap;	// LoadFromConfig(<prefix>, <name>)

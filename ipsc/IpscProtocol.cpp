@@ -14,7 +14,7 @@
 #include "core/Version.h"
 
 #include "ipsc/IpscAuth.h"
-#include "ipsc/IpscConfig.h"
+#include "core/RepeaterConfig.h"
 #include "ipsc/IpscPeerMeta.h"
 #include "ipsc/IpscProtocol.h"
 
@@ -39,7 +39,8 @@ SAddr ToAddr(const CIp &ip)
 	return a;
 }
 
-std::string Trim(const std::string &s)
+// without the blanks that pad a fixed-size field
+std::string TrimRight(const std::string &s)
 {
 	const auto e = s.find_last_not_of(' ');
 	return e == std::string::npos ? std::string() : s.substr(0, e + 1);
@@ -270,7 +271,7 @@ void CIpscProtocol::Registered(const SIpscSession &s, bool isNew)
 	{
 		const auto f = IpscPeerDisplayFields(s.status);
 		std::cout << IPSC_NAME << ": repeater " << s.peerId << " registered from " << ToIp(s.addr)
-			 << " (" << IpscPeerModeText(s.status.mode) << ", " << Trim(f.at("SOFTWARE_ID")) << ")" << std::endl;
+			 << " (" << IpscPeerModeText(s.status.mode) << ", " << TrimRight(f.at("SOFTWARE_ID")) << ")" << std::endl;
 	}
 	// another repeater at this address: it registered again under a new ID, or
 	// its address went to this one. Its client goes now, its session after the datagram
@@ -338,8 +339,8 @@ std::vector<SIpscRepeaterInfo> CIpscProtocol::GetRepeaters(void) const
 			r.lastKeepalive = unixNow - int64_t(std::llround(now - s->lastKa));
 			const auto f = IpscPeerDisplayFields(s->status);
 			r.mode = IpscPeerModeText(s->status.mode);	// DESCRIPTION is cut to 19 characters
-			r.software = Trim(f.at("SOFTWARE_ID"));
-			r.slots = Trim(f.at("SLOTS"));
+			r.software = TrimRight(f.at("SOFTWARE_ID"));
+			r.slots = TrimRight(f.at("SLOTS"));
 			r.flags = Hex(f.at("IPSC_FLAGS"));
 			r.protocol = Hex(f.at("IPSC_PROTOCOL"));
 			out.push_back(r);
@@ -351,7 +352,7 @@ std::vector<SIpscRepeaterInfo> CIpscProtocol::GetRepeaters(void) const
 	{
 		if (auto client = FindRepeater(clients, r.id))
 		{
-			r.callsign = Trim(client->GetCallsign().GetCS());
+			r.callsign = TrimRight(client->GetCallsign().GetCS());
 			r.ts1 = client->GetSlotModules(1);
 			r.ts2 = client->GetSlotModules(2);
 		}
