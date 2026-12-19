@@ -1,7 +1,8 @@
 // BPTC(196,96) full LC of voice header/terminator bursts, RS(12,9), embedded LC
 //
 // Port of dmr_utils3 bptc.py, rs129.py, hamming.py, crc.py (dmr_utils3 079d3e4, GPLv3),
-// Copyright (c) 2016-2018 Cortney T. Buffington, N0MJS and the K0USY Group.
+// Copyright (C) 2016-2018 Cortney T. Buffington, N0MJS and the K0USY Group
+// Copyright (C) 2015 by Jonathan Naylor G4KLX
 #pragma once
 
 #include <array>

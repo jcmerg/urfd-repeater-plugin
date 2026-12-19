@@ -1,4 +1,5 @@
 // DMRD frame: parse and build. Layout as in RYSEN _dispatch_ipsc_dmrd (RYSEN 4af599c).
+// Copyright (C) 2026 Shane Daley, M0VUB; GPLv3 or later.
 #include "core/Dmrd.h"
 
 #include <cstring>

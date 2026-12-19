@@ -1,5 +1,6 @@
 // AMBE 49 bit <-> 72 bit conversion. Port of dmr_utils3 ambe_utils.py (dmr_utils3 079d3e4).
-// Copyright (c) 2017 Mike Zingman N4IRR, 2026 Cortney T. Buffington; GPLv3 or later.
+// Copyright (C) 2017 Mike Zingman N4IRR, 2026 Cortney T. Buffington; GPLv3 or later.
+// The IPSC field helpers follow RYSEN ipsc_voice.py (RYSEN 4af599c), Copyright (C) 2026 Shane Daley, M0VUB.
 #include "core/AmbeConv.h"
 
 RPT_NS_BEGIN

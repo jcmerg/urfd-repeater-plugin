@@ -1,5 +1,9 @@
 // BPTC(196,96), RS(12,9) and embedded LC. Port of dmr_utils3 bptc.py, rs129.py, hamming.py, crc.py
-// (dmr_utils3 079d3e4). Copyright (c) 2016-2018 Cortney T. Buffington, N0MJS and the K0USY Group; GPLv3 or later.
+// (dmr_utils3 079d3e4).
+// Copyright (C) 2016-2018 Cortney T. Buffington, N0MJS and the K0USY Group
+// Copyright (C) 2015 by Jonathan Naylor G4KLX
+// BptcBuildBurst follows RYSEN ipsc_voice.py (RYSEN 4af599c), Copyright (C) 2026 Shane Daley, M0VUB
+// GPLv3 or later.
 #include "core/Bptc.h"
 
 #include <vector>
@@ -211,7 +215,9 @@ std::array<uint8_t, 33> BptcBuildBurst(const std::array<uint8_t, 9> &lc, uint8_t
     return out;
 }
 
-// decode_full_lc (the RS(12,9) check is added here)
+// decode_full_lc
+// deviation from bptc.py: the RS(12,9) parity is checked (either mask) and a mismatch fails the decode,
+// so that a damaged header is not taken for a valid LC; the original returns the bits unchecked
 bool BptcDecodeLc(const uint8_t *payload33, std::array<uint8_t, 9> &lc)
 {
     Bits d(196);

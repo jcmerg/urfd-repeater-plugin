@@ -1,6 +1,7 @@
 // DMRD frame (HomeBrew/MMDVM style), the internal frame format of the repeater plugin
 //
-// Layout as in RYSEN ipsc_master.py _dispatch_ipsc_dmrd (RYSEN 4af599c, GPLv3).
+// Layout as in RYSEN ipsc_master.py _dispatch_ipsc_dmrd (RYSEN 4af599c, GPLv3),
+// Copyright (C) 2026 Shane Daley, M0VUB
 #pragma once
 
 #include <array>
