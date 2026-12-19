@@ -147,6 +147,7 @@ void CHyteraMaster::End(uint32_t ip, const char *why)
     m_Sessions.erase(it);   // voice, pacer and RDAC state go with it, the pair is free again
     m_PoolFullLogged = false;
     m_EarlyMediaLogged.erase(ip);
+    m_OutboundDropped.erase(peerId);
     if (announced)
         m_Ev.Removed(peerId, why);
     else
@@ -613,8 +614,8 @@ void CHyteraMaster::Maintenance(Clock now)
             s.rdacWaitFrom = now;
         }
         // deviation from hytera_master.py: RYSEN never ends an outbound call that lost its terminator. After
-        // OUTBOUND_GAP_TIMEOUT_S without a DMRD on the slot a synthesized terminator unkeys the repeater. The slot
-        // of the pacer starts afresh with it, so that the next call is not taken for this one (no dropped header,
+        // OUTBOUND_GAP_TIMEOUT_S without a DMRD on the slot a synthesized terminator unkeys the repeater at once.
+        // The slot of the pacer starts afresh, so that the next call is not taken for this one (no dropped header,
         // its 180 ms start buffer)
         for (uint8_t ts = 1; ts <= 2; ts++)
         {
@@ -623,7 +624,7 @@ void CHyteraMaster::Maintenance(Clock now)
             if (auto term = s.voice->SynthesizeTerm(ts))
             {
                 s.pacer->ResetSlot(ts);
-                s.pacer->Enqueue(ts, term->packet, now);
+                s.pacer->SendControl(term->packet);
             }
         }
         s.pacer->Poll(now);

@@ -1264,9 +1264,9 @@ TEST(outbound_gap_synthesizes_terminator)
         {
             fired = true;
             CHECK(now >= lastDmrd + OUTBOUND_GAP_TIMEOUT_S - 1e-6);
-            // the slot starts afresh: the terminator waits in a reset slot, so the next call has its start buffer
+            // the slot starts afresh, the terminator goes out at once past the pacer
             CHECK(!s->pacer->IsActive(1));
-            CHECK_EQ(s->pacer->Queued(1), size_t(1));
+            CHECK_EQ(s->pacer->Queued(1), size_t(0));
         }
     }
     CHECK(fired);
@@ -1284,6 +1284,7 @@ TEST(outbound_gap_synthesizes_terminator)
     if (terms.size() == 1)
     {
         CHECK(terms[0].t >= lastDmrd + OUTBOUND_GAP_TIMEOUT_S - 1e-6);
+        CHECK(terms[0].t < lastDmrd + 1.61);
         CHECK(ev.sent.back().pkt == terms[0].pkt);
         CHECK(terms[0].to == DMR_C);
     }
@@ -1297,6 +1298,43 @@ TEST(outbound_gap_synthesizes_terminator)
     CHECK_EQ(ev.sent.size(), before + 1);
     Tick(m, ev, 5.180);
     CHECK_EQ(ev.sent.size(), before + 2);
+}
+
+TEST(header_right_after_gap_terminator_keeps_start_buffer)
+{
+    CFake ev;
+    CHyteraMaster m(MediaCfg(), ev);
+    Setup(m, ev);
+    Out(m, ev, RPT_A, Dmrd(0x21), 0);
+    Out(m, ev, RPT_A, Dmrd(0x10), 0.06);
+    Tick(m, ev, 0.24);   // the burst goes out, the slot is active
+    Tick(m, ev, 0.06 + OUTBOUND_GAP_TIMEOUT_S);
+    CHECK(!ev.sent.empty() && SlotType(ev.sent.back().pkt) == SLOT_VOICE_LC_TERMINATOR);
+    // a new call right after the terminator: its header is not lost, its voice waits the 180 ms
+    const Clock t = 0.06 + OUTBOUND_GAP_TIMEOUT_S + 0.01;
+    const size_t before = ev.sent.size();
+    Out(m, ev, RPT_A, Dmrd(0x21, 0x60606060), t);
+    Out(m, ev, RPT_A, Dmrd(0x10, 0x60606060), t);
+    CHECK_EQ(ev.sent.size(), before + 1);
+    if (ev.sent.size() == before + 1)
+        CHECK_EQ(SlotType(ev.sent.back().pkt), SLOT_VOICE_LC_HEADER);
+    Tick(m, ev, t + 0.179);
+    CHECK_EQ(ev.sent.size(), before + 1);
+    Tick(m, ev, t + 0.180);
+    CHECK_EQ(ev.sent.size(), before + 2);
+}
+
+TEST(outbound_drop_reason_forgotten_with_the_session)
+{
+    CFake ev;
+    CHyteraMaster m(MediaCfg(), ev);
+    Reg(m, P2P_C);   // announced, no DMR endpoint
+    Out(m, ev, RPT_A, Dmrd(0x21), 0);
+    CHECK_EQ(ev.debug.size(), size_t(1));
+    CHECK(m.Drop(RPT_A, "dropped"));
+    Reg(m, P2P_C, 1);   // the same repeater again, still no endpoint: logged again
+    Out(m, ev, RPT_A, Dmrd(0x21, 0x10203041), 1);
+    CHECK_EQ(Containing(ev.debug, "suppressed: DMR service endpoint"), size_t(2));
 }
 
 TEST(next_deadline_covers_outbound_gap)
