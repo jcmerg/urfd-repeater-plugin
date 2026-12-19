@@ -27,8 +27,8 @@ import pytest
 
 import audio
 import floors
-from base import Admin, env_host
-from clients.dmr import MMDVMClient, encode_pcm, load_dmrid
+from base import Admin, env_host, last_heard_list
+from clients.dmr import MMDVMClient, encode_pcm, gps_info_lc, load_dmrid
 from clients.dstar import DExtraClient
 from ipsc_peer import IpscPeer
 
@@ -43,6 +43,11 @@ HOTSPOT, HOTSPOT2 = 1234001, 1234002      # [MMDVM] logins of urfd-a (password s
 # a radio in urfd-a's dmrid.dat, logged in nowhere: urfd takes a call's voice header only from
 # a radio it knows (as on [MMDVM]), so a call without voice (a link, TG 4000) needs one
 RADIO_KNOWN = 1234006
+# a radio of dmrid.dat that sends its position (test_radio_gps_last_heard): 48 51.50 N 2 17.70 E
+RADIO_GPS = 1234108
+GPS = (48.8583, 2.295)
+GPS_LOCATOR = "JN18du"
+SILENCE72 = bytes.fromhex("ACAA40200044408080")   # the DMR AMBE+2 silence frame
 STACK = os.environ.get("IPSC_STACK", "ipsc")
 GROUP_DIR = f"/e2e/out/stacks/{STACK}/ipsc"
 OUT = "/e2e/out/results/ipsc"
@@ -428,6 +433,24 @@ def test_dial_a_tg_private_call():
         assert rows[PEER_A]["ts2"] == "BC", rows[PEER_A]
         assert rows[PEER_B]["ts2"] == "BC", rows[PEER_B]
         assert rows[PEER_A]["ts1"] == "A"
+
+
+def test_radio_gps_last_heard():
+    """A radio's GPS Info LC in the embedded LC of a repeater's call (in every other superframe)
+    reaches urfd-a's last heard as a locator: urfd reads it (ReadsDmrGps), as from a hotspot."""
+    cs = callsign(RADIO_GPS)
+    with peers(PEER_A) as (p,):
+        p.send_call(RADIO_GPS, 9001, 1, [SILENCE72] * 150, extra_lcs=[gps_info_lc(*GPS)])
+        time.sleep(HOLD)
+
+    def entry():
+        for e in last_heard_list(HOST):
+            if e.get("callsign", "").strip() == cs and e.get("locator"):
+                return e
+        return None
+    e = wait_for(entry, 10.0, 0.5)
+    save("radio_gps_last_heard", {"callsign": cs, "last_heard": e})
+    assert e and e.get("locator") == GPS_LOCATOR, e
 
 
 @pytest.mark.needs_ambe

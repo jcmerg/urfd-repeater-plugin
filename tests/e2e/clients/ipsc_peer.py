@@ -14,7 +14,8 @@ What it adds (fake_ipsc_peer.py sends zeroed bursts and only prints what it rece
   Motorola repeaters send (and the plugin's ipsc/IpscVoice.cpp builds): the control byte, the
   embedded LC fragments of bursts B to E, the LC repeat of burst E; the voice LC header and
   terminator with their RS(12,9) parity; 60 ms pacing and RTP sequence and timestamps;
-- a talker alias in the embedded LC of every other superframe (as MMDVMHost sends it);
+- a talker alias in the embedded LC of every other superframe (as MMDVMHost sends it), and
+  further LCs given there in turn with it (a GPS Info LC);
 - private calls (PRIVATE_VOICE);
 - a receive thread that collects the calls the master sends (Call: source, destination, slot,
   header, terminator, AMBE frames, arrival times, the talker alias of the embedded LC);
@@ -249,13 +250,16 @@ class IpscPeer:
                 + bytes([call_info]) + bytes([0x80, pt]) + struct.pack(">HI", self.rtp_seq, rtp_ts)
                 + b"\x00\x00\x00\x00")
 
-    def build_call(self, src, tg, ts, ambe_frames, alias=None, private=False, heads=3, term=True):
-        """The packets of a call: heads x VOICE_HEAD, the voice bursts, VOICE_TERM."""
+    def build_call(self, src, tg, ts, ambe_frames, alias=None, private=False, heads=3, term=True, extra_lcs=()):
+        """The packets of a call: heads x VOICE_HEAD, the voice bursts, VOICE_TERM. extra_lcs: 9 byte
+        LCs (e.g. clients.dmr.gps_info_lc) in the embedded LC of every other superframe, in turn
+        with the talker alias blocks."""
         self.call_seq = (self.call_seq % 255) + 1
         opcode = PRIVATE_VOICE if private else GROUP_VOICE
         lc = voice_lc(src, tg, private)
         voice_emb = embedded_encode(lc)
         ta = [embedded_encode(x) for x in talker_alias_lcs(alias)] if alias else []
+        ta += [embedded_encode(x) for x in extra_lcs]
         rtp_ts = random.randint(0, 0x7FFFFFFF)
         pkts = []
         head = (bytes([VOICE_HEAD]) + LC_PRE + full_lc(lc, VOICE_LC_HEADER_CRC_MASK)
@@ -270,7 +274,8 @@ class IpscPeer:
             n = (i // 3) % 6
             sf = i // 18
             if n == 0:
-                # the voice LC, or in every other superframe a talker alias block (as MMDVMHost)
+                # the voice LC, or in every other superframe a talker alias block or an extra LC
+                # (as MMDVMHost)
                 emb = ta[(sf // 2) % len(ta)] if ta and sf % 2 == 1 else voice_emb
             ambe = pack_ambe19(frames[i:i + 3])
             if n == 0:
@@ -292,10 +297,10 @@ class IpscPeer:
         return pkts
 
     def send_call(self, src, tg, ts, ambe_frames, alias=None, private=False, heads=3, term=True,
-                  stop_after=None, start_event=None):
+                  stop_after=None, start_event=None, extra_lcs=()):
         """A call in real time (a burst every 60 ms). stop_after: the number of voice bursts
         after which the repeater goes silent (no more voice, no terminator)."""
-        pkts = self.build_call(src, tg, ts, ambe_frames, alias, private, heads, term)
+        pkts = self.build_call(src, tg, ts, ambe_frames, alias, private, heads, term, extra_lcs)
         if start_event is not None:
             start_event.wait()
         nxt = time.monotonic()
