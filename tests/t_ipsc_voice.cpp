@@ -627,6 +627,101 @@ TEST(pacer_synthesizes_term_after_gap)
 
 namespace
 {
+// a voice DMRD of the stream of PktGenHead (TS2) at superframe position pos, its AMBE bits from mark
+SDmrd VoiceDmrd(int pos, uint8_t mark)
+{
+    SDmrd d = PktGenHead(SRC, DST, PEER, 1, false);
+    d.frameType = pos == 0 ? 1 : 0;
+    d.dtypeVseq = uint8_t(pos);
+    d.payload.fill(mark);
+    return d;
+}
+}   // namespace
+
+// deviation from ipsc_voice.py (urfd e2e test_parrot, the echo plays back a little slower than real time):
+// an empty slot waits up to one slot for its burst; a burst late by less than that keeps its slot, the
+// cadence slips by the wait, and no silence goes out. RYSEN sends silence at once, and the late burst then
+// blocks the queue until MAX_SYNTH_BURSTS ends the call.
+TEST(pacer_waits_one_slot_for_a_late_burst)
+{
+    CIpscVoice tr(MASTER_ID);
+    SSent sent;
+    sent.Attach(tr);
+    tr.HandleOutbound(PktGenHead(SRC, DST, PEER, 1, false), 0.0);
+    tr.HandleOutbound(VoiceDmrd(0, 0x11), 0.0);
+    tr.HandleOutbound(VoiceDmrd(1, 0x22), 0.0);
+    tr.Poll(0.120 + 1e-6);                      // position 0
+    tr.Poll(0.180 + 2e-6);                      // position 1
+    tr.Poll(0.240 + 3e-6);                      // empty: it waits, nothing goes out
+    CHECK_EQ(sent.pkts.size(), size_t(3));
+    CHECK(Near(tr.NextDeadline(), 0.245 + 3e-6));
+    tr.Poll(0.246);
+    CHECK_EQ(sent.pkts.size(), size_t(3));
+    tr.HandleOutbound(VoiceDmrd(2, 0x33), 0.270);   // 30 ms late: due at once
+    CHECK(Near(tr.NextDeadline(), 0.270));
+    tr.Poll(0.270);
+    CHECK_EQ(sent.pkts.size(), size_t(4));
+    // the next slot 60 ms after the late one
+    CHECK(Near(tr.NextDeadline(), 0.330));
+    tr.HandleOutbound(VoiceDmrd(3, 0x44), 0.300);
+    tr.Poll(0.330);
+    CHECK_EQ(sent.pkts.size(), size_t(5));
+    const auto silence = SilenceIpsc();
+    const size_t sizes[] = {52, 57, 57, 57};
+    for (size_t i = 1; i < sent.pkts.size(); i++)
+    {
+        const Bytes &p = sent.pkts[i];
+        CHECK_EQ(p[GV_BURST_TYPE_OFF], SLOT2_VOICE);
+        CHECK_EQ(p.size(), sizes[i - 1]);
+        CHECK(!std::equal(silence.begin(), silence.end(), p.begin() + 33));
+    }
+}
+
+// deviation from ipsc_voice.py: a burst that comes after its slot went out as silence (more than one slot
+// late) is dropped; the bursts behind it keep their positions and the call goes on. RYSEN keeps it at the
+// head of the queue, where it blocks the later bursts until MAX_SYNTH_BURSTS ends the call.
+TEST(pacer_drops_burst_that_came_after_its_slot)
+{
+    CIpscVoice tr(MASTER_ID);
+    SSent sent;
+    sent.Attach(tr);
+    tr.HandleOutbound(PktGenHead(SRC, DST, PEER, 1, false), 0.0);
+    tr.HandleOutbound(VoiceDmrd(0, 0x11), 0.0);
+    tr.HandleOutbound(VoiceDmrd(1, 0x22), 0.0);
+    tr.Poll(0.120 + 1e-6);
+    tr.Poll(0.180 + 2e-6);
+    // the slot of position 2 waits until 60 ms after it was due, then goes out as silence
+    for (Clock t = 0.240 + 3e-6; t < 0.300 + 3e-6; t += 0.005)
+        tr.Poll(t);
+    tr.Poll(0.300 + 4e-6);
+    CHECK_EQ(sent.pkts.size(), size_t(4));
+    Clock next = tr.NextDeadline();
+    CHECK(Near(next, 0.360 + 4e-6));
+    tr.HandleOutbound(VoiceDmrd(2, 0x33), 0.310);   // after its slot
+    int pos = 3;
+    for (int i = 0; i < 12; i++, pos = (pos + 1) % 6)
+    {
+        tr.HandleOutbound(VoiceDmrd(pos, uint8_t(0x40 + i)), next - 0.01);
+        tr.Poll(next);
+        next = tr.NextDeadline();
+    }
+    // HEAD, positions 0 and 1, the silence, then the 12 bursts after the late one in their positions
+    CHECK_EQ(sent.pkts.size(), size_t(1 + 2 + 1 + 12));
+    const auto silence = SilenceIpsc();
+    const size_t sizes[] = {52, 57, 57, 57, 66, 57};
+    for (size_t i = 1; i < sent.pkts.size(); i++)
+    {
+        const Bytes &p = sent.pkts[i];
+        CHECK_EQ(p[GV_BURST_TYPE_OFF], SLOT2_VOICE);
+        CHECK_EQ(p.size(), sizes[(i - 1) % 6]);
+        const bool isSilence = std::equal(silence.begin(), silence.end(), p.begin() + 33);
+        CHECK_EQ(isSilence, i == 3);
+    }
+    CHECK(!std::isinf(tr.NextDeadline()));
+}
+
+namespace
+{
 struct SLine { int ts; int burst; Bytes raw; };
 
 std::vector<SLine> ReadIpscLines(const std::string &name)

@@ -121,6 +121,7 @@ private:
     std::array<std::optional<Clock>, 3> m_DelTimer;   // due time of the armed slot timer
     std::array<Clock, 3> m_DelNextSlot{};
     std::array<int, 3> m_DelConsecSynth{};
+    std::array<std::optional<Clock>, 3> m_DelWaitFrom;   // since when an empty slot waits for its burst
     std::array<std::optional<SPendingTerm>, 3> m_DelPendingTerm;
     std::array<uint16_t, 3> m_DelRtpSeq{};
     std::array<uint32_t, 3> m_DelRtpTs{};

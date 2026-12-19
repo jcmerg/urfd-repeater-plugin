@@ -163,6 +163,7 @@ IPSC voice translator (`ipsc/IpscVoice.cpp`, from RYSEN `ipsc_voice.py`):
 - Superframe re-sync (as ipsc2hbp): burst A (control flag 0x40) resets the superframe position after a lost burst.
 - Private calls (as ipsc2hbp): the voice LC built for a private call has FLCO 0x03, matching the DMRD unit flag.
 - Timers: Twisted `callLater` becomes `Poll(now)` / `NextDeadline()`. Every outbound packet goes through the send callback, including the HEAD that RYSEN's `handle_outbound` returns.
+- Outbound pacing: the first empty 60 ms slot waits up to one slot for its burst before it goes out as silence, so a source a little slower than real time (urfd's echo, another clock) or a burst late on the network slips the cadence instead of losing its slot; once silence went out the cadence holds, and a vanished source still ends after `MAX_SYNTH_BURSTS`. A burst that comes after its slot went out as silence is dropped, so the bursts behind it keep their positions. RYSEN sends silence at once and keeps the late burst at the head of the queue, where it blocks every later burst until `MAX_SYNTH_BURSTS` ends the call: with a slightly slow source a call was cut every second or two.
 - A voice header or terminator DMRD whose LC fails its RS(12,9) check is sent with the LC built from source and destination.
 - RYSEN tests not ported, because they cover RYSEN's own announcements and alias: `encode_reflector_private_speech`, `reflector_session_drops_stale_talker_alias`, `encode_skips_alias_when_repeater_opts_out`, `begin_reflector_encode_session_keeps_call_seq`.
 

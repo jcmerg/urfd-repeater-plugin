@@ -52,6 +52,7 @@ const uint8_t BS_VOICE_SYNC[6] = {0x75, 0x5F, 0xD7, 0xDF, 0x75, 0xF7};
 const uint8_t EMB[5][2] = {{0x13, 0x91}, {0x17, 0x74}, {0x17, 0x74}, {0x15, 0x07}, {0x11, 0xE2}};
 
 constexpr size_t MAX_DELIVERY_BACKLOG = 12;   // two DMR superframes / 720 ms
+constexpr double LATE_BURST_POLL_S = 0.005;   // how often an empty slot looks for its late burst
 
 uint32_t Get24(const uint8_t *p) { return (uint32_t(p[0]) << 16) | (uint32_t(p[1]) << 8) | p[2]; }
 uint32_t Get32(const uint8_t *p) { return (uint32_t(p[0]) << 24) | Get24(p + 1); }
@@ -243,6 +244,7 @@ void CIpscVoice::InitOutboundDeliveryState()
         m_DelTimer[ts].reset();
         m_DelNextSlot[ts] = 0.0;
         m_DelConsecSynth[ts] = 0;
+        m_DelWaitFrom[ts].reset();
         m_DelPendingTerm[ts].reset();
         m_DelRtpSeq[ts] = 0;
         m_DelRtpTs[ts] = 0;
@@ -541,6 +543,37 @@ void CIpscVoice::DeliverSlot(int ts, Clock now)
         return;
     }
 
+    // deviation from ipsc_voice.py: a burst whose slot already went out as silence is dropped, so the bursts
+    // behind it keep their positions. RYSEN keeps it at the head of the queue, where it blocks every later
+    // burst until MAX_SYNTH_BURSTS ends the call and the queue is thrown away. A burst counts as late when
+    // its position lies at most as many slots back as went out as silence in a row.
+    while (!m_DelBuf[ts].empty() && m_DelConsecSynth[ts] > 0)
+    {
+        const int back = (pos - int(m_DelBuf[ts].front().pos) + 6) % 6;
+        if (back == 0 || back > m_DelConsecSynth[ts])
+            break;
+        m_DelBuf[ts].pop_front();
+    }
+
+    // deviation from ipsc_voice.py: the first empty slot waits up to one slot for its burst before it goes
+    // out as silence, so a source a little slower than 60 ms per burst (urfd's echo, another clock) or a burst
+    // late on the network slips the cadence instead of losing its slot; RYSEN sends silence at once, and with
+    // a slower source every later burst then comes after its slot. Once silence went out the cadence holds,
+    // so a source that vanished still ends after MAX_SYNTH_BURSTS slots.
+    if (m_DelBuf[ts].empty() && m_DelConsecSynth[ts] == 0)
+    {
+        if (!m_DelWaitFrom[ts])
+            m_DelWaitFrom[ts] = now;
+        const Clock giveUp = *m_DelWaitFrom[ts] + SLOT_INTERVAL_S;
+        if (now < giveUp - 1e-6)
+        {
+            m_DelTimer[ts] = std::min(giveUp, now + LATE_BURST_POLL_S);
+            return;
+        }
+    }
+    const bool waited = m_DelWaitFrom[ts].has_value();
+    m_DelWaitFrom[ts].reset();
+
     std::optional<SQueued> queued;
     if (!m_DelBuf[ts].empty() && m_DelBuf[ts].front().pos == pos)
     {
@@ -571,8 +604,8 @@ void CIpscVoice::DeliverSlot(int ts, Clock now)
 
     m_DelBurstPos[ts] = (pos + 1) % 6;
     // never catch up by firing overdue slots back to back after a late poll: keep the 60 ms wire cadence
-    // and let the ordered queue absorb the delay
-    m_DelNextSlot[ts] = PacedNextDeadline(m_DelNextSlot[ts], now);
+    // and let the ordered queue absorb the delay; a slot that waited for its burst moves the cadence
+    m_DelNextSlot[ts] = waited ? now + SLOT_INTERVAL_S : PacedNextDeadline(m_DelNextSlot[ts], now);
     ArmDeliveryTimer(ts, now);
 }
 
@@ -636,6 +669,7 @@ void CIpscVoice::ClearDeliveryTs(int ts)
     m_DelNextSlot[ts] = 0.0;
     m_DelBurstPos[ts] = 0;
     m_DelConsecSynth[ts] = 0;
+    m_DelWaitFrom[ts].reset();
     m_DelPendingTerm[ts].reset();
     m_DelHbpStream[ts].reset();
     m_DelLc[ts].reset();
@@ -677,6 +711,7 @@ void CIpscVoice::HandleOutbound(const SDmrd &d, Clock now)
             m_DelBuf[ts].clear();
             m_DelBurstPos[ts] = 0;
             m_DelConsecSynth[ts] = 0;
+            m_DelWaitFrom[ts].reset();
             m_DelPendingTerm[ts].reset();
             m_DelNextSlot[ts] = 0.0;
             m_DelRtpTs[ts] = 0;
@@ -738,6 +773,9 @@ void CIpscVoice::HandleOutbound(const SDmrd &d, Clock now)
             q.emb = DmrdEmbFragment(d.payload);
         m_DelBuf[ts].push_back(q);
         TrimDeliveryBacklog(ts);
+        // an empty slot waiting for its burst sends it at once
+        if (m_DelWaitFrom[ts] && m_DelTimer[ts])
+            m_DelTimer[ts] = now;
 
         if (!m_DelTimer[ts] && m_DelNextSlot[ts] == 0.0)
         {
