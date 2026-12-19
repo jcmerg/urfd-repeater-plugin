@@ -183,6 +183,7 @@ Repeater core (`core/RepeaterDmr.cpp`, `core/RepeaterClient.cpp`, from urfd-ng `
 - A frame is dropped unless the repeater with its repeater ID is a client at exactly the sender's address; MMDVM checks the client in each branch alone.
 - `AddRepeater` takes the place of the login: the gatekeeper's `MayLink`; a known repeater at a new address has its streams and pending calls closed and its client replaced, its slots kept (as MMDVM does on a NAT rebind); the static TGs are applied every time. `RemoveRepeater` closes the repeater's streams and pending calls first.
 - The callsign of a repeater that is not in the DMR ID database is a valid, unique one of its own (see above).
+- RPT1 of a call's header is that callsign too. MMDVM takes RPT1 from the DMR ID database alone; for a repeater ID that is not in it the header is invalid and the call opens only with its first voice, and a call without voice (a link to a TG, TG 4000) does nothing.
 - A radio's GPS Info LC is read here, as urfd reads it only for its own DMR protocols; then the frame goes on as in urfd.
 - `TalkerAlias = false` sends no talker alias at all, neither urfd's own nor the source's.
 - `FallbackDmrId`, `TalkerAlias` and `DynamicTimeout` are the plugin's own keys and are read again on a reload; MMDVM reads `FallbackDmrId` once.

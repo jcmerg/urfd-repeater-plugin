@@ -817,8 +817,10 @@ bool CRepeaterDmrProtocol::IsValidDvHeaderPacket(const SDmrd &d, std::unique_ptr
 			// build DVHeader
 			// resolve extended DMR IDs to base for callsign lookup
 			uint32_t mySrcId = (uiSrcId > 9999999) ? uiSrcId / 100 : uiSrcId;
-			uint32_t myRptrId = (uiRptrId > 9999999) ? uiRptrId / 100 : uiRptrId;
-			CCallsign rpt1 = CCallsign("", myRptrId);
+			// deviation from DMRMMDVMProtocol.cpp: RPT1 is the repeater's client callsign, its own one
+			// when the repeater ID is in no DMR ID database (most are not); the database lookup alone
+			// leaves RPT1 empty, the header invalid, and the call open only late with its first voice
+			CCallsign rpt1 = RepeaterCallsign(uiRptrId);
 
 			CCallsign rpt2 = m_ReflectorCallsign;
 			rpt2.SetCSModule(dstModule);
@@ -882,8 +884,8 @@ bool CRepeaterDmrProtocol::IsValidDvFramePacket(const CIp &Ip, const SDmrd &d, s
 
 			// build DVHeader — resolve extended DMR IDs to base
 			uint32_t mySrcId = (uiSrcId > 9999999) ? uiSrcId / 100 : uiSrcId;
-			uint32_t myRptrId = (uiRptrId > 9999999) ? uiRptrId / 100 : uiRptrId;
-			CCallsign rpt1 = CCallsign("", myRptrId);
+			// deviation from DMRMMDVMProtocol.cpp: RPT1 as in IsValidDvHeaderPacket
+			CCallsign rpt1 = RepeaterCallsign(uiRptrId);
 
 			CCallsign rpt2 = m_ReflectorCallsign;
 			rpt2.SetCSModule(dstModule);

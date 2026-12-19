@@ -187,6 +187,7 @@ Repeater-Kern (`core/RepeaterDmr.cpp`, `core/RepeaterClient.cpp`, aus urfd-ng `D
 - Ein Frame wird verworfen, wenn der Repeater mit seiner Repeater-ID nicht genau an der Absenderadresse Client ist; MMDVM prüft den Client in jedem Zweig für sich.
 - `AddRepeater` ersetzt den Login: `MayLink` des Gatekeepers; bei einem bekannten Repeater an neuer Adresse werden seine Streams und wartenden Rufe geschlossen und sein Client ersetzt, die Slots bleiben (wie MMDVM bei einem NAT-Rebind); die statischen TGs werden jedes Mal angewandt. `RemoveRepeater` schließt zuerst die Streams und wartenden Rufe des Repeaters.
 - Das Rufzeichen eines Repeaters, der nicht in der DMR-ID-Datenbank steht, ist ein gültiges, eindeutiges eigenes (siehe oben).
+- RPT1 im Header eines Rufs ist ebenfalls dieses Rufzeichen. MMDVM nimmt RPT1 allein aus der DMR-ID-Datenbank; bei einer Repeater-ID, die dort fehlt, ist der Header ungültig, der Ruf öffnet erst mit der ersten Sprache, und ein Ruf ohne Sprache (Link auf eine TG, TG 4000) bewirkt nichts.
 - Das GPS Info LC eines Funkgeräts wird hier gelesen, weil urfd es nur für seine eigenen DMR-Protokolle liest; danach läuft der Frame weiter wie in urfd.
 - `TalkerAlias = false` sendet gar keinen Talker Alias, weder urfds eigenen noch den der Quelle.
 - `FallbackDmrId`, `TalkerAlias` und `DynamicTimeout` sind eigene Schlüssel des Plugins und werden bei einem Reload neu gelesen; MMDVM liest `FallbackDmrId` einmal.
