@@ -59,7 +59,7 @@ uninstall :
 CHECK_CFLAGS ?= $(shell pkg-config --cflags libcrypto 2>/dev/null)
 CHECK_LIBS ?= $(shell pkg-config --libs libcrypto 2>/dev/null || echo -lcrypto)
 
-CHECK_SRCS = $(filter-out ipsc/IpscProtocol.cpp ipsc/IpscPlugin.cpp,$(wildcard core/*.cpp ipsc/*.cpp))
+CHECK_SRCS = $(filter-out core/RepeaterClient.cpp core/RepeaterDmr.cpp ipsc/IpscProtocol.cpp ipsc/IpscPlugin.cpp,$(wildcard core/*.cpp ipsc/*.cpp))
 CHECK_TESTS = tests/check.cpp $(wildcard tests/t_*.cpp)
 CHECK_HDRS = $(wildcard core/*.h ipsc/*.h tests/*.h)
 
