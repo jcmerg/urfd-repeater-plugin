@@ -14,6 +14,7 @@
 #include "Reflector.h"
 #include "Global.h"
 #include "Plugin.h"
+#include "core/Version.h"
 
 #include "ipsc/IpscAuth.h"
 #include "ipsc/IpscConfig.h"
@@ -327,6 +328,7 @@ bool CIpscPlugin::AdminCommand(CProtocol *proto, const std::string &command, con
 void CIpscPlugin::AdminStatus(CProtocol *proto, nlohmann::json &status)
 {
 	status["ipsc_active"] = (proto != nullptr);
+	status["ipsc_version"] = REPEATER_PLUGIN_VERSION;
 	status["ipsc_repeaters"] = RepeaterRows(proto);
 }
 

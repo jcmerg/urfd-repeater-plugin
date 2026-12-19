@@ -11,6 +11,7 @@
 #include <iostream>
 
 #include "Global.h"
+#include "core/Version.h"
 
 #include "ipsc/IpscAuth.h"
 #include "ipsc/IpscConfig.h"
@@ -118,7 +119,7 @@ bool CIpscProtocol::Initialize(const char *type, const EProtocol ptype, const ui
 	}
 	if (! CRepeaterDmrProtocol::Initialize(type, ptype, port, has_ipv4, has_ipv6))
 		return false;
-	std::cout << IPSC_NAME << ": master ID " << cfg.masterId << " on UDP port " << port
+	std::cout << IPSC_NAME << " " << REPEATER_PLUGIN_VERSION << ": master ID " << cfg.masterId << " on UDP port " << port
 		<< ", authentication " << (cfg.authKey ? "on" : "off") << std::endl;
 	return true;
 }
