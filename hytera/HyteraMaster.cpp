@@ -27,12 +27,6 @@ bool SameIdentity(const std::optional<SHyteraIdentity> &a, const std::optional<S
     return a->id == b->id && a->hmtp == b->hmtp && a->rdac == b->rdac;
 }
 
-std::string IpText(uint32_t ip)
-{
-    std::string s = AddrText({ip, 0});
-    return s.substr(0, s.rfind(':'));
-}
-
 // hytera_master.py hytera_send_system: `(wire_packet[8] & 0x3f) == 0x02` marks a call start
 constexpr uint8_t PACKET_TYPE_MASK = 0x3f;
 constexpr uint8_t PACKET_CALL_START = 0x02;
@@ -151,7 +145,7 @@ void CHyteraMaster::End(uint32_t ip, const char *why)
     if (announced)
         m_Ev.Removed(peerId, why);
     else
-        m_Ev.Debug("session of " + IpText(ip) + " ended: " + why);
+        m_Ev.Debug("session of " + Ipv4Text(ip) + " ended: " + why);
 }
 
 void CHyteraMaster::Datagram(EHyteraSocket sock, unsigned pair, const uint8_t *p, size_t n, const SAddr &from, Clock now)
@@ -411,7 +405,7 @@ void CHyteraMaster::OnRdacEvent(SHyteraSession &s, CHyteraRdac::EEvent e, Clock 
 // hytera_proxy.py _bind_repeater_id and hytera_master.py _advance_rdac_identification step 3
 bool CHyteraMaster::BindId(SHyteraSession &s, uint32_t id, Clock now)
 {
-    const std::string what = "repeater ID " + std::to_string(id) + " from " + IpText(s.ip);
+    const std::string what = "repeater ID " + std::to_string(id) + " from " + Ipv4Text(s.ip);
     if (s.configured)
     {
         // as hytera_master.py _proxy_control_received against HYTERA_REPEATER_ID
@@ -608,7 +602,7 @@ void CHyteraMaster::Maintenance(Clock now)
         if (s.rdacOn && s.rdacState && s.rdacState->RepeaterId() == 0 && now >= s.rdacWaitFrom + IDENTITY_WAIT_S)
         {
             if (s.rdacState->Step() != 0)
-                m_Ev.Debug("RDAC exchange of " + IpText(s.ip) + " stalled at step " +
+                m_Ev.Debug("RDAC exchange of " + Ipv4Text(s.ip) + " stalled at step " +
                            std::to_string(s.rdacState->Step()) + ", restarted");
             s.rdacState->Restart();
             s.rdacWaitFrom = now;

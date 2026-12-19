@@ -25,7 +25,8 @@ struct SAddr
     bool operator==(const SAddr &o) const { return ip == o.ip && port == o.port; }
 };
 
-// "a.b.c.d:port" for log lines
+// "a.b.c.d" of an address in host order, "a.b.c.d:port" for log lines
+std::string Ipv4Text(uint32_t ip);
 std::string AddrText(const SAddr &a);
 
 struct SDmrd

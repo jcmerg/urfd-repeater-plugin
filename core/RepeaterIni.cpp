@@ -79,6 +79,12 @@ bool CRepeaterIni::Key(CConfigure &cfg, const std::string &key, const std::strin
 			std::cerr << m_Err << key << ": a repeater is Repeater<id> with its DMR ID" << std::endl;
 			error = true;
 		}
+		else if (m_Repeaters.count(*id.begin()))
+		{
+			// Repeater123456 and Repeater0123456 are the same repeater
+			std::cerr << m_Err << key << ": repeater " << *id.begin() << " has a Repeater line already" << std::endl;
+			error = true;
+		}
 		else
 			m_Repeaters[*id.begin()] = value;
 	}
