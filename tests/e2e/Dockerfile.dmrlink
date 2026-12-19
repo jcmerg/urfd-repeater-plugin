@@ -1,0 +1,28 @@
+# DMRlink (https://github.com/n0mjs710/DMRlink, GPLv3 or later) at commit 1f50db2, as an
+# independent IPSC peer for group ipsc: run_ipsc.sh builds it as ipsc-dmrlink with the
+# context dmrlink/ and starts playback.py. Nothing of DMRlink is in this repository.
+# Python 2.7 and the last package versions that install there; bitarray (for dmr_utils)
+# compiles, so gcc comes from Debian's archive for buster and goes again.
+FROM python:2.7-slim
+
+ARG DMRLINK_COMMIT=1f50db23d36f54574ea9c4318f33d064e420264e
+ADD https://github.com/n0mjs710/DMRlink/archive/${DMRLINK_COMMIT}.tar.gz /tmp/dmrlink.tar.gz
+
+RUN printf 'deb http://archive.debian.org/debian buster main\n' > /etc/apt/sources.list \
+ && apt-get -o Acquire::Check-Valid-Until=false update -qq \
+ && apt-get install -y -qq --no-install-recommends gcc libc6-dev >/dev/null \
+ && pip install -q --no-cache-dir --disable-pip-version-check \
+        incremental==17.5.0 typing==3.10.0.0 bitarray==1.2.2 \
+ && pip install -q --no-cache-dir --disable-pip-version-check \
+        Twisted==20.3.0 zope.interface==5.5.2 constantly==15.1.0 Automat==22.10.0 \
+        hyperlink==21.0.0 idna==2.10 attrs==21.4.0 PyHamcrest==1.10.1 six==1.17.0 \
+        dmr_utils==0.1.22 bitstring==3.1.9 \
+ && apt-get purge -y -qq gcc libc6-dev >/dev/null && apt-get autoremove -y -qq >/dev/null \
+ && rm -rf /var/lib/apt/lists/* \
+ && mkdir -p /opt/dmrlink \
+ && tar -xzf /tmp/dmrlink.tar.gz -C /opt/dmrlink --strip-components=1 \
+ && rm /tmp/dmrlink.tar.gz
+
+COPY playback_config.py /opt/dmrlink/playback_config.py
+WORKDIR /opt/dmrlink
+CMD ["python", "-u", "playback.py", "-c", "/cfg/dmrlink.cfg"]
