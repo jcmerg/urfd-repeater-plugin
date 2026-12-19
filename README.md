@@ -82,7 +82,7 @@ The keys are stored as `ipsc<Key>` in urfd's configuration.
 | `Port` | 56002 | UDP port of the master, 1024–65535; a change needs a restart |
 | `MasterId` | none | the master's DMR ID, 1–4294967295; required when enabled |
 | `AuthKey` | none | the IPSC authentication key, hex, up to 40 digits (filled with zeros on the left). Empty: no authentication |
-| `RequireAuth` | true | without `AuthKey` urfd refuses to start, as `[MMDVM]` refuses to start insecurely; `RequireAuth = false` lets repeaters in without authentication |
+| `RequireAuth` | true | without `AuthKey` urfd refuses to start, as `[MMDVM]` refuses to start insecurely; `RequireAuth = false` lets repeaters in without authentication: any host can register as a repeater (up to `MaxRepeaters`, crowding out real ones) and inject or receive traffic; use `AllowedIps`/`AllowedIds` if you must run without a key. IPSC has no nonce, so captured signed packets can be replayed even with a key |
 | `AllowedIds` | empty = all | comma list of the repeater IDs that may register |
 | `AllowedIps` | empty = all | comma list of the IPv4 addresses repeaters may register from |
 | `KeepaliveTimeout` | 60 | seconds without a packet before a repeater is removed, 10–600 |
@@ -176,8 +176,10 @@ IPSC master (`ipsc/IpscMaster.cpp`, from RYSEN `ipsc_master.py` and the session 
 - The downlink port follows the source port of every authenticated packet from the session's IP, as in `ipsc_proxy.py`, so a NAT rebind needs no new registration. A repeater whose public IP changes is refused until its old session has timed out.
 - Keep-alive, `MASTER_ALIVE_REQ`, `PEER_LIST_REQ` and `DE_REG_REQ` are honoured only from the session's IP (RYSEN checks the ID alone for alive and de-registration).
 - No proxy messages (`PRIN`/`PRCL`), no selfcare, no ACL files and no `send_config`; `AllowedIds` and `AllowedIps` of the configuration stand in for the ACLs. XCMP/XNL, group and private data and unknown opcodes are dropped.
-- `Reconfigure` changes the allow lists, the timeout, the talker alias switch and the key at once; sessions that are no longer allowed are removed. A changed master ID removes every session (reason `reconfigured`), so no repeater sees two master IDs; the repeaters register again. A changed timestamp rule applies to new sessions only.
+- `Reconfigure` changes the allow lists, the timeout, the talker alias switch and the key at once; sessions that are no longer allowed are removed. A changed master ID removes every session (reason `reconfigured`), so no repeater sees two master IDs; the repeaters register again. A changed time slot rule applies to new sessions only.
 - `Drop` ends one session on the admin's request; RYSEN has no such command.
+- `MaxRepeaters` defaults to 64; RYSEN's `MAX_PEERS` defaults to 1 (one master per repeater behind `ipsc_proxy.py`), while this star topology serves many repeaters on one master.
+- Not ported from ipsc2hbp: RSSI, the silence substitution for bad voice and `check_call_timeouts`. urfd's stream timeout covers hanging inbound streams.
 
 Repeater core (`core/RepeaterDmr.cpp`, `core/RepeaterClient.cpp`, from urfd-ng `DMRMMDVMProtocol.cpp` and `DMRMMDVMClient.cpp`):
 

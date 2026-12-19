@@ -1,4 +1,7 @@
 // The callsign of a repeater that is not in the DMR ID database
+//
+// Copyright (C) 2026 Jens-Christian Merg (DL4JC)
+// Licensed under the GNU General Public License v3 or later
 #pragma once
 
 #include <cstddef>

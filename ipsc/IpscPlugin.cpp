@@ -1,7 +1,7 @@
 // IpscPlugin -- Motorola IPSC repeaters as an urfd plugin: [IPSC] in urfd.ini,
 // the protocol, and its commands on the admin socket
 //
-// Copyright (C) 2026
+// Copyright (C) 2026 Jens-Christian Merg (DL4JC)
 // Licensed under the GNU General Public License v3 or later
 
 #include <algorithm>
@@ -96,6 +96,7 @@ bool CIpscPlugin::Configure(CConfigure &cfg, const CIniSection &section)
 	cfg.Set(IpscKeys::port, 56002u);
 	cfg.Set(IpscKeys::requireauth, true);
 	cfg.Set(IpscKeys::katimeout, 60u);
+	// deviation from ipsc_master.py: MAX_PEERS defaults to 1 there; one master here serves many repeaters (star topology)
 	cfg.Set(IpscKeys::maxrepeaters, 64u);
 	cfg.Set(IpscKeys::tsprefer, false);
 	cfg.Set(IpscKeys::talkeralias, true);

@@ -5,3 +5,6 @@ the *.txt files copied unchanged. Licence of the source: GNU GPLv3.
 
 Line format of the IPSC files: <ts> <burst_type_decimal> <hex of the IPSC packet>
 parity_in_dmrd.txt holds DMRD packets as hex.
+
+The ipsc2hbp captures are byte-identical upstream test vectors; the DMR IDs in them come from the
+upstream project, not from this one. They are kept unchanged.

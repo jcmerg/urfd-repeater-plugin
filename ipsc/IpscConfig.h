@@ -1,4 +1,7 @@
 // The lists and per-repeater options of the [IPSC] section, without urfd
+//
+// Copyright (C) 2026 Jens-Christian Merg (DL4JC)
+// Licensed under the GNU General Public License v3 or later
 #pragma once
 
 #include <cstdint>

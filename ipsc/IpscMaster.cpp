@@ -194,6 +194,8 @@ void CIpscMaster::OnAliveReq(const uint8_t *p, size_t n, const SAddr &from, Cloc
 
 void CIpscMaster::OnPeerListReq(const uint8_t *p, size_t n, const SAddr &from)
 {
+    // deviation from ipsc_master.py: _on_peer_list_req answers any host that has some registered peer;
+    // here the ID in the packet must be a session from the sender's IP
     if (n < 5)
         return;
     auto it = m_Sessions.find(Get32(p + 1));
@@ -299,6 +301,8 @@ std::vector<const SIpscSession *> CIpscMaster::Sessions() const
     return out;
 }
 
+// deviation from ipsc_master.py: no counterpart there. Ends one session on request of the host (the admin
+// socket), so that an operator can remove a repeater without waiting for its keepalive timeout
 bool CIpscMaster::Drop(uint32_t peerId, const char *why)
 {
     if (!m_Sessions.count(peerId))
@@ -307,8 +311,11 @@ bool CIpscMaster::Drop(uint32_t peerId, const char *why)
     return true;
 }
 
+// deviation from ipsc_master.py: no counterpart there, RYSEN reads its config once at start. Here a reload
+// (SIGHUP) changes the allow lists, timeout, talker alias switch and key of the running master
 void CIpscMaster::Reconfigure(const SIpscMasterConfig &cfg)
 {
+    // deviation from ipsc_master.py: a new master ID ends every session; the repeaters register again
     // no repeater may see two master IDs: a new one ends every session, the repeaters register again
     if (cfg.masterId != m_Cfg.masterId)
     {

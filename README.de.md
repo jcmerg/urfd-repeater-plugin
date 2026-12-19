@@ -83,7 +83,7 @@ Die Schlüssel liegen als `ipsc<Key>` in urfds Konfiguration.
 | `Port` | 56002 | UDP-Port des Masters, 1024–65535; eine Änderung braucht einen Neustart |
 | `MasterId` | keine | die DMR-ID des Masters, 1–4294967295; Pflicht, wenn eingeschaltet |
 | `AuthKey` | keiner | der IPSC-Authentifizierungsschlüssel, hex, bis zu 40 Ziffern (links mit Nullen aufgefüllt). Leer: keine Authentifizierung |
-| `RequireAuth` | true | ohne `AuthKey` startet urfd nicht, so wie `[MMDVM]` nicht ungesichert startet; `RequireAuth = false` lässt Repeater ohne Authentifizierung zu |
+| `RequireAuth` | true | ohne `AuthKey` startet urfd nicht, so wie `[MMDVM]` nicht ungesichert startet; `RequireAuth = false` lässt Repeater ohne Authentifizierung zu: jeder Host kann sich als Repeater anmelden (bis `MaxRepeaters`, echte Repeater werden verdrängt) und Verkehr einspeisen oder empfangen; ohne Schlüssel `AllowedIps`/`AllowedIds` nutzen. IPSC hat keine Nonce, mitgeschnittene signierte Pakete lassen sich auch mit Schlüssel wiederholen |
 | `AllowedIds` | leer = alle | Komma-Liste der Repeater-IDs, die sich anmelden dürfen |
 | `AllowedIps` | leer = alle | Komma-Liste der IPv4-Adressen, von denen sich Repeater anmelden dürfen |
 | `KeepaliveTimeout` | 60 | Sekunden ohne Paket, bis ein Repeater entfernt wird, 10–600 |
@@ -182,6 +182,8 @@ IPSC-Master (`ipsc/IpscMaster.cpp`, aus RYSEN `ipsc_master.py` und der Sitzungsz
 - Keine Proxy-Nachrichten (`PRIN`/`PRCL`), kein Selfcare, keine ACL-Dateien und kein `send_config`; `AllowedIds` und `AllowedIps` der Konfiguration ersetzen die ACLs. XCMP/XNL, Gruppen- und Einzeldaten und unbekannte Opcodes werden verworfen.
 - `Reconfigure` ändert Zulassungslisten, Timeout, Talker-Alias-Schalter und Schlüssel auf einmal; nicht mehr zugelassene Sitzungen werden entfernt. Eine geänderte Master-ID entfernt jede Sitzung (Grund `reconfigured`), damit kein Repeater zwei Master-IDs sieht; die Repeater melden sich neu an. Eine geänderte Zeitschlitz-Regel gilt nur für neue Sitzungen.
 - `Drop` beendet eine Sitzung auf Wunsch des Admins; RYSEN hat keinen solchen Befehl.
+- `MaxRepeaters` ist standardmäßig 64; RYSENs `MAX_PEERS` steht auf 1 (ein Master je Repeater hinter `ipsc_proxy.py`), während diese Sterntopologie viele Repeater an einem Master bedient.
+- Nicht von ipsc2hbp übernommen: RSSI, der Stille-Ersatz bei schlechter Sprache und `check_call_timeouts`. Das Stream-Timeout von urfd deckt hängende eingehende Streams ab.
 
 Repeater-Kern (`core/RepeaterDmr.cpp`, `core/RepeaterClient.cpp`, aus urfd-ng `DMRMMDVMProtocol.cpp` und `DMRMMDVMClient.cpp`):
 

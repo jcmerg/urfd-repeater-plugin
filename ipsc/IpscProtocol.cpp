@@ -1,7 +1,7 @@
 // The IPSC protocol of urfd: the IPSC master on its UDP socket, its repeaters as
 // urfd clients and their DMRD frames as urfd streams
 //
-// Copyright (C) 2026
+// Copyright (C) 2026 Jens-Christian Merg (DL4JC)
 // Licensed under the GNU General Public License v3 or later
 
 #include <arpa/inet.h>

@@ -29,7 +29,7 @@ struct SIpscMasterConfig
     std::set<uint32_t> allowedIds;                    // empty: every ID
     std::set<uint32_t> allowedIps;                    // empty: every IP (host order)
     unsigned keepaliveTimeout = 60;
-    unsigned maxRepeaters = 64;
+    unsigned maxRepeaters = 64;   // deviation from ipsc_master.py: MAX_PEERS defaults to 1 there (one master per repeater behind ipsc_proxy.py); this star topology serves many repeaters on one master
     bool tsPreferCallInfo = false;
     bool talkerAlias = true;
 };
