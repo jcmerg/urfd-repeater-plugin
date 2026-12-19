@@ -1,4 +1,5 @@
-// DMRD frame (HomeBrew/MMDVM style), the internal frame format of the repeater plugin
+// DMRD frame (HomeBrew/MMDVM style), the internal frame format of the repeater plugin, and the SAddr
+// address type with its helpers
 //
 // Layout as in RYSEN ipsc_master.py _dispatch_ipsc_dmrd (RYSEN 4af599c, GPLv3),
 // Copyright (C) 2026 Shane Daley, M0VUB

@@ -84,6 +84,17 @@ SHyteraSession *CHyteraMaster::ByPeerId(uint32_t peerId)
     return nullptr;
 }
 
+void CHyteraMaster::Refused(uint32_t ip, const std::string &line)
+{
+    // deviation from hytera_master.py: logged once per source IP (a refused repeater retries every few seconds)
+    if (m_RefusalLogged.count(ip))
+        return;
+    if (m_RefusalLogged.size() >= MAX_REFUSAL_LOGGED)
+        m_RefusalLogged.clear();
+    m_RefusalLogged.insert(ip);
+    m_Ev.Debug(line);
+}
+
 void CHyteraMaster::End(uint32_t ip, const char *why)
 {
     auto it = m_Sessions.find(ip);
@@ -158,7 +169,7 @@ void CHyteraMaster::OnRegistration(const uint8_t *p, size_t n, const SAddr &from
     // _registration_allowed: the IP here, the ID when it is known
     if (!IpAllowed(from.ip))
     {
-        m_Ev.Debug("registration from " + AddrText(from) + " refused: IP not allowed");
+        Refused(from.ip, "registration from " + AddrText(from) + " refused: IP not allowed");
         return;
     }
     const auto reply = BuildRegistrationReply(p, n);
@@ -172,8 +183,8 @@ void CHyteraMaster::OnRegistration(const uint8_t *p, size_t n, const SAddr &from
         const auto identity = IdentityOf(m_Cfg, from.ip);
         if (identity && !IdAllowed(identity->id))
         {
-            m_Ev.Debug("registration from " + AddrText(from) + " refused: ID " + std::to_string(identity->id) +
-                       " not allowed");
+            Refused(from.ip, "registration from " + AddrText(from) + " refused: ID " + std::to_string(identity->id) +
+                                 " not allowed");
             return;
         }
         const auto pair = FreePair();
@@ -186,6 +197,7 @@ void CHyteraMaster::OnRegistration(const uint8_t *p, size_t n, const SAddr &from
             m_PoolFullLogged = true;
             return;
         }
+        m_RefusalLogged.erase(from.ip);
         s = NewSession(from.ip, *pair, now);
         ResetSession(*s, now);
     }
@@ -238,6 +250,7 @@ void CHyteraMaster::ResetSession(SHyteraSession &s, Clock now)
     s.hmtpLearned = false;
     s.lastOutbound = {};
     s.announced = false;
+    s.announcedId = 0;   // the host was told the client is gone: the next announcement is a new one
     s.since = now;
     s.rdacWaitFrom = now;
     // deviation from hytera_master.py: a fresh RDAC state, so the transaction counter restarts at its first poll
@@ -293,8 +306,8 @@ void CHyteraMaster::OnService(EHyteraSocket sock, unsigned pair, const uint8_t *
     // answer (RYSEN answers 00 from anyone with 41)
     if (!s || s->ip != from.ip)
     {
-        m_Ev.Debug(std::string(sock == EHyteraSocket::DMR ? "DMR" : "RDAC") + " packet on pair " +
-                   std::to_string(pair) + " from " + AddrText(from) + " dropped: no session of that IP");
+        Refused(from.ip, std::string(sock == EHyteraSocket::DMR ? "DMR" : "RDAC") + " packet on pair " +
+                             std::to_string(pair) + " from " + AddrText(from) + " dropped: no session of that IP");
         return;
     }
     s->lastSeen = now;
@@ -325,7 +338,8 @@ void CHyteraMaster::OnRdacEvent(SHyteraSession &s, CHyteraRdac::EEvent e, Clock 
             s.rdacState->AcceptId();
         break;
     case CHyteraRdac::EEvent::IDENTITY:
-        if (!s.announced && s.peerId)
+        // also after an announcement with the ID alone (identity wait): again, now with the metadata
+        if (s.peerId)
             Announce(s);
         break;
     default:
@@ -348,7 +362,9 @@ bool CHyteraMaster::BindId(SHyteraSession &s, uint32_t id, Clock now)
     }
     if (s.peerId)
     {
-        // hytera_proxy.py: a later RDAC payload ID never replaces the bound one
+        // defensive, not reachable through the public API today: a new RDAC state comes only with a reset, which
+        // clears peerId, and the stall restart needs RepeaterId()==0. hytera_proxy.py: a later RDAC payload ID never
+        // replaces the bound one
         if (id != s.peerId)
             m_Ev.Debug(what + " ignored: bound to " + std::to_string(s.peerId));
         return true;
@@ -375,9 +391,10 @@ bool CHyteraMaster::BindId(SHyteraSession &s, uint32_t id, Clock now)
 void CHyteraMaster::Announce(SHyteraSession &s)
 {
     const bool isNew = s.announcedId != s.peerId;
+    if (!s.announced)
+        s.clientAddr = s.p2p;   // fixed for the life of the announcement
     s.announced = true;
     s.announcedId = s.peerId;
-    s.clientAddr = s.p2p;
     m_Ev.Registered(s, isNew);
 }
 
@@ -468,6 +485,7 @@ void CHyteraMaster::Reconfigure(const SHyteraMasterConfig &cfg)
     m_Cfg = cfg;
     m_Cfg.p2pPort = old.p2pPort;
     m_Cfg.maxRepeaters = old.maxRepeaters;
+    m_RefusalLogged.clear();   // the allow lists may have changed
     std::vector<std::pair<uint32_t, const char *>> ends;
     for (const auto &kv : m_Sessions)
     {

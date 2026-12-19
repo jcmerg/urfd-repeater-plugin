@@ -86,12 +86,12 @@ void Feed(CHyteraMaster &m, EHyteraSocket s, unsigned pair, const Bytes &p, SAdd
 
 void Reg(CHyteraMaster &m, SAddr from, Clock now = 0) { Feed(m, EHyteraSocket::P2P, 0, P2p(P2P_REGISTRATION), from, now); }
 
-// the RDAC exchange of a repeater on pair "pair" from ip:62007, the first "count" responses (all by default)
+// the RDAC exchange of a repeater on pair "pair" from ip:62007, responses [first, count) (all by default)
 void RunRdac(CHyteraMaster &m, uint32_t ip, unsigned pair, Clock now = 0, uint32_t id = RPT_A,
-             const std::string &callsign = "Q0APA", size_t count = 13)
+             const std::string &callsign = "Q0APA", size_t count = 13, size_t first = 0)
 {
     const auto responses = RdacExchangeResponses(id, callsign);
-    for (size_t i = 0; i < responses.size() && i < count; i++)
+    for (size_t i = first; i < responses.size() && i < count; i++)
         Feed(m, EHyteraSocket::RDAC, pair, responses[i], {ip, 62007}, now);
 }
 
@@ -455,6 +455,96 @@ TEST(reregistration_resets_stale_service_state)
     }
     else
         CHECK(false);
+
+    // the same repeater identifies again: a new client for the host, which was told the old one is gone
+    RunRdac(m, IP_A, 0, 31);
+    CHECK_EQ(ev.regs.size(), size_t(2));
+    if (ev.regs.size() == 2)
+    {
+        CHECK_EQ(ev.regs[1].id, RPT_A);
+        CHECK(ev.regs[1].isNew);
+        CHECK(ev.regs[1].client == (SAddr{IP_A, 63004}));
+    }
+}
+
+TEST(configured_reregistration_announces_new)
+{
+    CFake ev;
+    SHyteraMasterConfig c = Cfg();
+    c.identities[IP_C] = SHyteraIdentity{RPT_B, true, true};
+    CHyteraMaster m(c, ev);
+    Reg(m, {IP_C, 50000}, 0);
+    Reg(m, {IP_C, 51000}, 30);   // no negotiation before it: a reset
+    CHECK_EQ(ev.removed.size(), size_t(1));
+    if (ev.removed.size() == 1)
+        CHECK(ev.removed[0].why == "re-registered");
+    CHECK_EQ(ev.regs.size(), size_t(2));
+    if (ev.regs.size() == 2)
+    {
+        CHECK_EQ(ev.regs[1].id, RPT_B);
+        CHECK(ev.regs[1].isNew);
+        CHECK(ev.regs[1].client == (SAddr{IP_C, 51000}));
+    }
+}
+
+TEST(identity_after_wait_reannounces)
+{
+    CFake ev;
+    CHyteraMaster m(Cfg(), ev);
+    Reg(m, {IP_A, 62004}, 100);
+    RunRdac(m, IP_A, 0, 100, RPT_A, "Q0APA", 4);   // up to the ID
+    m.Maintenance(110.0);
+    Feed(m, EHyteraSocket::P2P, 0, Ping(), {IP_A, 62010}, 111);   // the P2P endpoint moves, the client stays
+    RunRdac(m, IP_A, 0, 112, RPT_A, "Q0APA", 13, 4);              // the rest of the exchange
+    CHECK_EQ(ev.regs.size(), size_t(2));
+    if (ev.regs.size() == 2)
+    {
+        CHECK(ev.regs[0].callsign.empty());
+        CHECK(ev.regs[0].isNew);
+        CHECK_EQ(ev.regs[1].id, RPT_A);
+        CHECK(!ev.regs[1].isNew);
+        CHECK(ev.regs[1].callsign == "Q0APA");
+        CHECK(ev.regs[1].client == (SAddr{IP_A, 62004}));
+    }
+}
+
+TEST(configured_rdac_identity_after_wait_reannounces)
+{
+    CFake ev;
+    SHyteraMasterConfig c = Cfg();
+    c.identities[IP_C] = SHyteraIdentity{RPT_B, false, true};
+    CHyteraMaster m(c, ev);
+    Reg(m, {IP_C, 62004}, 0);
+    m.Maintenance(10.0);
+    CHECK_EQ(ev.regs.size(), size_t(1));
+    RunRdac(m, IP_C, 0, 11, RPT_B);
+    CHECK_EQ(ev.regs.size(), size_t(2));
+    if (ev.regs.size() == 2)
+    {
+        CHECK_EQ(ev.regs[1].id, RPT_B);
+        CHECK(!ev.regs[1].isNew);
+        CHECK(ev.regs[1].callsign == "Q0APA");
+    }
+    CHECK(ev.removed.empty());
+}
+
+TEST(refusal_debug_once_per_source)
+{
+    CFake ev;
+    SHyteraMasterConfig c = Cfg();
+    c.allowedIps = {IP_A};
+    CHyteraMaster m(c, ev);
+    Reg(m, {IP_B, 62004}, 0);
+    Reg(m, {IP_B, 62004}, 5);
+    CHECK_EQ(ev.debug.size(), size_t(1));
+    Reg(m, {IP_A, 62004}, 5);
+    Feed(m, EHyteraSocket::DMR, 0, KEEPALIVE, {STRANGER, 62006}, 6);
+    Feed(m, EHyteraSocket::DMR, 0, KEEPALIVE, {STRANGER, 62006}, 7);
+    CHECK_EQ(ev.debug.size(), size_t(2));
+    // a reload may change the allow lists: refusals are logged again
+    m.Reconfigure(c);
+    Reg(m, {IP_B, 62004}, 8);
+    CHECK_EQ(ev.debug.size(), size_t(3));
 }
 
 TEST(configured_rdac_stall_restarts)

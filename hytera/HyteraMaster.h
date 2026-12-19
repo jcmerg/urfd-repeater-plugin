@@ -68,7 +68,9 @@ public:
     virtual ~CHyteraMasterEvents() = default;
     // pair: the session's pair; for P2P without a session 0
     virtual void Send(EHyteraSocket s, unsigned pair, const SAddr &to, const Bytes &packet) = 0;
-    virtual void Registered(const SHyteraSession &s, bool isNew) = 0;   // ID known, identity there or waited for
+    // ID known, identity there or waited for; isNew false: the same client again, with the RDAC identity that came
+    // after an announcement with the ID alone
+    virtual void Registered(const SHyteraSession &s, bool isNew) = 0;
     // announced sessions only: "re-registered", "timeout", "not allowed", "duplicate", "identity mismatch",
     // "reconfigured" or the reason given to Drop
     virtual void Removed(uint32_t peerId, const char *why) = 0;
@@ -105,6 +107,7 @@ private:
     void Announce(SHyteraSession &s);
     void SendMedia(const SHyteraSession &s, const Bytes &media72);
     void End(uint32_t ip, const char *why);
+    void Refused(uint32_t ip, const std::string &line);   // a Debug line, once per source IP
     std::optional<unsigned> FreePair() const;
     SHyteraSession *ByPair(unsigned pair);
     SHyteraSession *ByPeerId(uint32_t peerId);
@@ -117,6 +120,8 @@ private:
     CHyteraMasterEvents &m_Ev;
     std::map<uint32_t, std::unique_ptr<SHyteraSession>> m_Sessions;   // by IP
     bool m_PoolFullLogged = false;
+    static constexpr size_t MAX_REFUSAL_LOGGED = 1024;   // bound for spoofed sources; full: forgotten, logged again
+    std::set<uint32_t> m_RefusalLogged;                  // source IPs whose refusal was logged
 };
 
 RPT_NS_END
