@@ -1,10 +1,12 @@
-# Repeater plugin for urfd (Motorola IPSC, later Hytera IP Multi-Site), an urfd plugin (see reflector/Plugin.h)
+# Repeater plugins for urfd (Motorola IPSC: ipsc.so, Hytera IP Multi-Site: hytera.so), urfd plugins
+# (see reflector/Plugin.h)
 #
-# Built against the urfd source tree it runs with, with its build options:
+# Built against the urfd source tree they run with, with its build options:
 #   make URFD=/path/to/urfd-ng/reflector
-# urfd.ini then loads it:
+# urfd.ini then loads one or both:
 #   [Plugins]
 #   Load = /usr/local/lib/urfd/ipsc.so
+#   Load = /usr/local/lib/urfd/hytera.so
 
 URFD ?= ../../reflector
 PLUGINDIR ?= /usr/local/lib/urfd
@@ -27,39 +29,52 @@ endif
 ifneq ($(DHT), true)
 CFLAGS += -DNO_DHT
 endif
-CFLAGS += -DRPT_NS=rpt_ipsc -I$(URFD) -I.
+CFLAGS += -I$(URFD) -I.
 
-PLUGIN = ipsc.so
-SRCS = $(wildcard core/*.cpp ipsc/*.cpp)
-OBJS = $(SRCS:.cpp=.o)
-DEPS = $(SRCS:.cpp=.d)
+# each plugin from the shared core and its vendor code, in a namespace of its own (core/Ns.h),
+# so that two plugins loaded into one urfd never share a symbol
+PLUGINS = ipsc.so hytera.so
+IPSC_SRCS = $(wildcard core/*.cpp ipsc/*.cpp)
+HYTERA_SRCS = $(wildcard core/*.cpp hytera/*.cpp)
+IPSC_OBJS = $(IPSC_SRCS:%.cpp=build/ipsc/%.o)
+HYTERA_OBJS = $(HYTERA_SRCS:%.cpp=build/hytera/%.o)
+DEPS = $(IPSC_OBJS:.o=.d) $(HYTERA_OBJS:.o=.d)
 
-all : $(PLUGIN)
+all : $(PLUGINS)
 
 # the symbols of urfd stay open, the urfd executable has them (-rdynamic)
-$(PLUGIN) : $(OBJS)
+ipsc.so : $(IPSC_OBJS)
 	$(CXX) -shared $^ -o $@
 
-%.o : %.cpp
-	$(CXX) $(CFLAGS) -c $< -o $@
+hytera.so : $(HYTERA_OBJS)
+	$(CXX) -shared $^ -o $@
+
+build/ipsc/%.o : %.cpp
+	@mkdir -p $(dir $@)
+	$(CXX) $(CFLAGS) -DRPT_NS=rpt_ipsc -c $< -o $@
+
+build/hytera/%.o : %.cpp
+	@mkdir -p $(dir $@)
+	$(CXX) $(CFLAGS) -DRPT_NS=rpt_hytera -c $< -o $@
 
 clean :
-	$(RM) core/*.o core/*.d ipsc/*.o ipsc/*.d $(PLUGIN) tests/check
+	$(RM) -r build
+	$(RM) $(PLUGINS) tests/check
 
 -include $(DEPS)
 
-install : $(PLUGIN)
+install : $(PLUGINS)
 	mkdir -p $(PLUGINDIR)
-	cp -f $(PLUGIN) $(PLUGINDIR)/
+	cp -f $(PLUGINS) $(PLUGINDIR)/
 
 uninstall :
-	$(RM) $(PLUGINDIR)/$(PLUGIN)
+	$(RM) $(addprefix $(PLUGINDIR)/,$(PLUGINS))
 
 # host tests of the protocol code without urfd: every source that does not need urfd's headers
 CHECK_CFLAGS ?= $(shell pkg-config --cflags libcrypto 2>/dev/null)
 CHECK_LIBS ?= $(shell pkg-config --libs libcrypto 2>/dev/null || echo -lcrypto)
 
-CHECK_SRCS = $(filter-out core/RepeaterClient.cpp core/RepeaterDmr.cpp core/RepeaterIni.cpp ipsc/IpscProtocol.cpp ipsc/IpscPlugin.cpp hytera/HyteraProtocol.cpp hytera/HyteraPlugin.cpp,$(wildcard core/*.cpp ipsc/*.cpp hytera/*.cpp))
+CHECK_SRCS = $(filter-out core/RepeaterClient.cpp core/RepeaterDmr.cpp core/RepeaterHost.cpp core/RepeaterIni.cpp ipsc/IpscProtocol.cpp ipsc/IpscPlugin.cpp hytera/HyteraProtocol.cpp hytera/HyteraPlugin.cpp,$(wildcard core/*.cpp ipsc/*.cpp hytera/*.cpp))
 CHECK_TESTS = tests/check.cpp $(wildcard tests/t_*.cpp)
 CHECK_HDRS = $(wildcard core/*.h ipsc/*.h hytera/*.h tests/*.h)
 

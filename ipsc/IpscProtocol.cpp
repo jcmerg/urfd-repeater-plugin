@@ -4,8 +4,6 @@
 // Copyright (C) 2026 Jens-Christian Merg (DL4JC)
 // Licensed under the GNU General Public License v3 or later
 
-#include <arpa/inet.h>
-#include <chrono>
 #include <cmath>
 #include <ctime>
 #include <iostream>
@@ -15,6 +13,7 @@
 
 #include "ipsc/IpscAuth.h"
 #include "core/RepeaterConfig.h"
+#include "core/RepeaterHost.h"
 #include "ipsc/IpscPeerMeta.h"
 #include "ipsc/IpscProtocol.h"
 
@@ -22,23 +21,6 @@ RPT_NS_BEGIN
 
 namespace
 {
-CIp ToIp(const SAddr &a)
-{
-	struct in_addr in;
-	in.s_addr = htonl(a.ip);
-	char text[INET_ADDRSTRLEN];
-	inet_ntop(AF_INET, &in, text, sizeof(text));
-	return CIp(AF_INET, a.port, text);
-}
-
-SAddr ToAddr(const CIp &ip)
-{
-	SAddr a;
-	a.ip = ntohl(ip.GetAddr());
-	a.port = ip.GetPort();
-	return a;
-}
-
 // without the blanks that pad a fixed-size field
 std::string TrimRight(const std::string &s)
 {
@@ -56,21 +38,6 @@ std::string Hex(const std::string &raw)
 		out += digits[c & 15];
 	}
 	return out;
-}
-
-std::string ConfigString(const std::string &key)
-{
-	return g_Configure.Contains(key) ? g_Configure.GetString(key) : std::string();
-}
-
-bool ConfigBool(const std::string &key, bool def)
-{
-	return g_Configure.Contains(key) ? g_Configure.GetBoolean(key) : def;
-}
-
-unsigned ConfigUnsigned(const std::string &key, unsigned def)
-{
-	return g_Configure.Contains(key) ? g_Configure.GetUnsigned(key) : def;
 }
 }	// namespace
 
@@ -107,7 +74,7 @@ std::string CIpscProtocol::Statics(uint32_t id)
 
 Clock CIpscProtocol::Now(void)
 {
-	return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+	return SteadyNow();
 }
 
 bool CIpscProtocol::Initialize(const char *type, const EProtocol ptype, const uint16_t port, const bool has_ipv4, const bool has_ipv6)

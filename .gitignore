@@ -1,4 +1,6 @@
 *.o
 *.d
 *.so
+build/
 tests/check
+tests/e2e/vectors-hytera/

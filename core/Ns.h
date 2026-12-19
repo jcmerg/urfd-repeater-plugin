@@ -1,4 +1,4 @@
-// Namespace of the repeater plugin code. The plugin build uses rpt_ipsc, the host tests rpt_test,
+// Namespace of the repeater plugin code. ipsc.so uses rpt_ipsc, hytera.so rpt_hytera, the host tests rpt_test,
 // so that two plugins loaded into one urfd never share a symbol.
 //
 // Copyright (C) 2026 Jens-Christian Merg (DL4JC)
