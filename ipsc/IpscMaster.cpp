@@ -26,6 +26,12 @@ void PutTsFlags(Bytes &b)
     b.insert(b.end(), DEFAULT_IPSC_FLAGS_BYTES.begin(), DEFAULT_IPSC_FLAGS_BYTES.end());
 }
 
+std::string AddrText(const SAddr &a)
+{
+    return std::to_string(a.ip >> 24) + "." + std::to_string(a.ip >> 16 & 255) + "." + std::to_string(a.ip >> 8 & 255) +
+           "." + std::to_string(a.ip & 255) + ":" + std::to_string(a.port);
+}
+
 std::unique_ptr<CIpscAuth> MakeAuth(const SIpscMasterConfig &c)
 {
     return std::unique_ptr<CIpscAuth>(new CIpscAuth(c.authKey ? &*c.authKey : nullptr));
@@ -50,14 +56,6 @@ bool CIpscMaster::Allowed(uint32_t id, uint32_t ip) const
     return true;
 }
 
-bool CIpscMaster::AnySessionFromIp(uint32_t ip) const
-{
-    for (const auto &kv : m_Sessions)
-        if (kv.second->addr.ip == ip)
-            return true;
-    return false;
-}
-
 void CIpscMaster::Remove(uint32_t peerId, const char *why)
 {
     if (m_Sessions.erase(peerId))   // the session's voice goes with it (RYSEN resets it when the last peer leaves)
@@ -78,25 +76,38 @@ void CIpscMaster::Datagram(const uint8_t *p, size_t n, const SAddr &from, Clock 
 
     const uint8_t opcode = p[0];
     if (opcode == XCMP_XNL)
-        return;   // XCMP/XNL ignored (debug log in RYSEN)
+    {
+        m_Ev.Debug("XCMP/XNL from " + AddrText(from) + " ignored");
+        return;
+    }
 
     // any packet of a known peer from its own IP counts as a keep-alive (_touch_ipsc_peer)
     if (n >= 5)
     {
         auto it = m_Sessions.find(Get32(p + 1));
         if (it != m_Sessions.end() && it->second->addr.ip == from.ip)
+        {
             it->second->lastKa = now;
+            // deviation from ipsc_master.py: the downlink port follows the source port of every authenticated packet
+            // from the session's IP (as ipsc_proxy.py does), so a NAT rebind without a new registration does not
+            // leave the voice towards the repeater silent
+            it->second->addr.port = from.port;
+        }
     }
 
     switch (opcode)
     {
     case MASTER_REG_REQ:     OnRegReq(p, n, from, now); break;
     case MASTER_ALIVE_REQ:   OnAliveReq(p, n, from, now); break;
-    case PEER_LIST_REQ:      OnPeerListReq(from); break;
+    case PEER_LIST_REQ:      OnPeerListReq(p, n, from); break;
     case DE_REG_REQ:         OnDeRegReq(p, n, from); break;
     case GROUP_VOICE:        OnVoice(p, n, from, false); break;
     case PRIVATE_VOICE:      OnVoice(p, n, from, true); break;
-    default:                 break;   // replies and everything else (group/private data included) are dropped
+    case MASTER_REG_REPLY: case PEER_LIST_REPLY: case MASTER_ALIVE_REPLY: case DE_REG_REPLY:
+        break;
+    default:   // group/private data and unknown opcodes are dropped
+        m_Ev.Debug(OpcodeName(opcode) + " from " + AddrText(from) + " len=" + std::to_string(n) + " dropped");
+        break;
     }
 }
 
@@ -152,7 +163,7 @@ void CIpscMaster::OnRegReq(const uint8_t *p, size_t n, const SAddr &from, Clock 
     reply.push_back(0x01);
     reply.insert(reply.end(), IPSC_VER.begin(), IPSC_VER.end());
     SendPacket(from, reply);
-    SendPeerList(from);
+    SendPeerList(s, from);
 }
 
 void CIpscMaster::OnAliveReq(const uint8_t *p, size_t n, const SAddr &from, Clock now)
@@ -181,21 +192,29 @@ void CIpscMaster::OnAliveReq(const uint8_t *p, size_t n, const SAddr &from, Cloc
     SendPacket(from, reply);
 }
 
-void CIpscMaster::OnPeerListReq(const SAddr &from)
+void CIpscMaster::OnPeerListReq(const uint8_t *p, size_t n, const SAddr &from)
 {
-    if (AnySessionFromIp(from.ip))
-        SendPeerList(from);
+    if (n < 5)
+        return;
+    auto it = m_Sessions.find(Get32(p + 1));
+    if (it != m_Sessions.end() && it->second->addr.ip == from.ip)
+        SendPeerList(*it->second, from);
 }
 
-void CIpscMaster::SendPeerList(const SAddr &to)
+void CIpscMaster::SendPeerList(const SIpscSession &s, const SAddr &to)
 {
-    // deviation from ipsc_master.py: star topology, the list holds no other repeater and not the requester
-    // (RYSEN lists every registered peer); the master is the only peer and does not list itself
+    // deviation from ipsc_master.py: star topology, the list holds only the requesting repeater's own entry
+    // (RYSEN lists every registered peer); DMRlink expects to find itself in the list
     Bytes reply;
     reply.push_back(PEER_LIST_REPLY);
     Put32(reply, m_Cfg.masterId);
     reply.push_back(0x00);
-    reply.push_back(0x00);
+    reply.push_back(0x0B);
+    Put32(reply, s.peerId);
+    Put32(reply, s.addr.ip);
+    reply.push_back(uint8_t(s.addr.port >> 8));
+    reply.push_back(uint8_t(s.addr.port));
+    reply.push_back(s.mode);
     SendPacket(to, reply);
 }
 
@@ -282,6 +301,18 @@ std::vector<const SIpscSession *> CIpscMaster::Sessions() const
 
 void CIpscMaster::Reconfigure(const SIpscMasterConfig &cfg)
 {
+    // no repeater may see two master IDs: a new one ends every session, the repeaters register again
+    if (cfg.masterId != m_Cfg.masterId)
+    {
+        std::vector<uint32_t> all;
+        for (const auto &kv : m_Sessions)
+            all.push_back(kv.first);
+        m_Cfg = cfg;
+        m_Auth = MakeAuth(cfg);
+        for (uint32_t id : all)
+            Remove(id, "reconfigured");
+        return;
+    }
     m_Cfg = cfg;
     m_Auth = MakeAuth(cfg);
     std::vector<uint32_t> drop;

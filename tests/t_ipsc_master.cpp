@@ -110,7 +110,7 @@ TEST(register_reply_and_peer_list)
     CHECK_EQ(ev.sent[0].pkt, Hex("91""0001e078""6a00000005""0001""04020401"));
     CHECK(ev.sent[1].to == a);
     CHECK_EQ(ev.sent[1].pkt[0], uint8_t(PEER_LIST_REPLY));
-    CHECK_EQ(ev.sent[1].pkt, Hex("93""0001e078""0000"));   // no entry for 123456
+    CHECK_EQ(ev.sent[1].pkt, Hex("93""0001e078""000b""0001e240""0a000001""c350""6a"));
     CHECK_EQ(ev.regs.size(), size_t(1));
     CHECK(ev.regs[0].isNew);
     CHECK_EQ(m.Sessions().size(), size_t(1));
@@ -125,15 +125,16 @@ TEST(star_peer_list_hides_others)
     ev.sent.clear();
     Register(m, RPT_B, {IP_B, 50001});
     CHECK_EQ(ev.sent.size(), size_t(2));
-    // the second repeater's list holds neither repeater: it is empty (opcode, master ID, length 0)
-    CHECK_EQ(ev.sent[1].pkt, Hex("93""0001e078""0000"));
+    // the second repeater's list holds its own entry only, not repeater A
+    CHECK_EQ(ev.sent[1].pkt, Hex("93""0001e078""000b""0001e241""0a000002""c351""6a"));
     CHECK_EQ(ev.sent[0].pkt, Hex("91""0001e078""6a00000005""0001""04020401"));   // still one peer
     ev.sent.clear();
     Feed(m, Req(PEER_LIST_REQ, RPT_A, false), {IP_A, 50000}, 1);
     CHECK_EQ(ev.sent.size(), size_t(1));
-    CHECK_EQ(ev.sent[0].pkt, Hex("93""0001e078""0000"));
+    CHECK_EQ(ev.sent[0].pkt, Hex("93""0001e078""000b""0001e240""0a000001""c350""6a"));
     ev.sent.clear();
-    Feed(m, Req(PEER_LIST_REQ, 999, false), {0x0A0000FF, 1}, 1);   // unknown IP: no answer
+    Feed(m, Req(PEER_LIST_REQ, 999, false), {0x0A0000FF, 1}, 1);   // unknown ID: no answer
+    Feed(m, Req(PEER_LIST_REQ, RPT_A, false), {IP_B, 50000}, 1);    // another IP asking for A's entry: no answer
     CHECK_EQ(ev.sent.size(), size_t(0));
 }
 
@@ -218,6 +219,7 @@ TEST(reregister_same_ip_new_port_keeps_session)
     CHECK_EQ(m.Sessions()[0]->lastKa, 10.0);
     CHECK_EQ(ev.sent.size(), size_t(2));
     CHECK_EQ(int(ev.sent[0].to.port), 50077);
+    CHECK_EQ(ev.sent[1].pkt, Hex("93""0001e078""000b""0001e240""0a000001""c39d""6a"));   // the new port, 50077
     CHECK_EQ(ev.removed.size(), size_t(0));
 }
 
@@ -343,13 +345,8 @@ TEST(group_voice_to_dmrd)
     CFake ev;
     CIpscMaster m(Cfg(), ev);
     Register(m, RPT_A, {IP_A, 1});
-    size_t head = 0;
-    for (size_t i = 0; i < lines.size() && ev.dmrds.empty(); i++)
-        if (lines[i].burst == VOICE_HEAD)
-            head = i;
-    // the HEAD of the capture, then its voice lines
     CHECK(lines[0].burst == VOICE_HEAD);
-    for (size_t i = head; i < 12 && i < lines.size(); i++)
+    for (size_t i = 0; i < 12 && i < lines.size(); i++)
         Feed(m, AsFrom(lines[i], RPT_A), {IP_A, 1}, 1);
     CHECK(ev.dmrds.size() >= 4);
     if (ev.dmrds.empty())
@@ -405,4 +402,54 @@ TEST(senddmrd_reaches_only_that_repeater)
     m.SendDmrd(999, d, 20.0);
     m.Maintenance(20.1);
     CHECK_EQ(ev.sent.size(), n);
+}
+
+TEST(downlink_follows_source_port)
+{
+    CFake ev;
+    CIpscMaster m(Cfg(), ev);
+    Register(m, RPT_A, {IP_A, 50000});
+    Feed(m, Req(MASTER_ALIVE_REQ, RPT_A), {IP_A, 50099}, 1);   // NAT rebind, no new registration
+    CHECK_EQ(int(m.Sessions()[0]->addr.port), 50099);
+    ev.sent.clear();
+    SDmrd d;
+    d.src = 1234567;
+    d.dst = 9001;
+    d.slot = 1;
+    d.streamId = 0x11223344;
+    d.frameType = 2;
+    d.dtypeVseq = 1;
+    m.SendDmrd(RPT_A, d, 10.0);
+    CHECK(ev.sent.size() >= 1);
+    for (const auto &s : ev.sent)
+        CHECK_EQ(int(s.to.port), 50099);
+    // another IP does not move the session
+    Feed(m, Req(MASTER_ALIVE_REQ, RPT_A), {IP_B, 7}, 2);
+    CHECK_EQ(int(m.Sessions()[0]->addr.port), 50099);
+}
+
+TEST(debug_for_dropped_packets)
+{
+    struct CDbg : CFake { std::vector<std::string> msgs; void Debug(const std::string &s) override { msgs.push_back(s); } };
+    CDbg ev;
+    CIpscMaster m(Cfg(), ev);
+    Feed(m, Req(XCMP_XNL, RPT_A, false), {IP_A, 1}, 0);
+    Feed(m, Req(0x83, RPT_A, false), {IP_A, 1}, 0);
+    CHECK_EQ(ev.msgs.size(), size_t(2));
+    if (ev.msgs.size() == 2)
+        CHECK(ev.msgs[1].find("0x83") != std::string::npos && ev.msgs[1].find("10.0.0.1:1") != std::string::npos);
+}
+
+TEST(master_id_change_removes_sessions)
+{
+    CFake ev;
+    CIpscMaster m(Cfg(), ev);
+    Register(m, RPT_A, {IP_A, 1});
+    Register(m, RPT_B, {IP_B, 1});
+    SIpscMasterConfig c = Cfg();
+    c.masterId = 5;
+    m.Reconfigure(c);
+    CHECK_EQ(m.Sessions().size(), size_t(0));
+    CHECK_EQ(ev.removed.size(), size_t(2));
+    CHECK_EQ(ev.removed[0].why, std::string("reconfigured"));
 }

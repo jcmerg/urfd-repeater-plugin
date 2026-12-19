@@ -11,6 +11,7 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <string>
 #include <vector>
 
 #include "core/Dmrd.h"
@@ -49,8 +50,9 @@ public:
     virtual ~CIpscMasterEvents() = default;
     virtual void Send(const SAddr &to, const Bytes &signedPacket) = 0;
     virtual void Registered(const SIpscSession &s, bool isNew) = 0;
-    virtual void Removed(uint32_t peerId, const char *why) = 0;   // "deregistered", "timeout", "not allowed"
+    virtual void Removed(uint32_t peerId, const char *why) = 0;   // "deregistered", "timeout", "not allowed", "reconfigured"
     virtual void DmrdIn(const SIpscSession &s, const SDmrd &d) = 0;
+    virtual void Debug(const std::string &) {}   // dropped packets (XCMP/XNL, data, unknown opcodes)
 };
 
 class CIpscMaster
@@ -68,14 +70,13 @@ public:
 private:
     void OnRegReq(const uint8_t *p, size_t n, const SAddr &from, Clock now);
     void OnAliveReq(const uint8_t *p, size_t n, const SAddr &from, Clock now);
-    void OnPeerListReq(const SAddr &from);
+    void OnPeerListReq(const uint8_t *p, size_t n, const SAddr &from);
     void OnDeRegReq(const uint8_t *p, size_t n, const SAddr &from);
     void OnVoice(const uint8_t *p, size_t n, const SAddr &from, bool privateCall);
     void SendPacket(const SAddr &to, const Bytes &packet);
-    void SendPeerList(const SAddr &to);
+    void SendPeerList(const SIpscSession &s, const SAddr &to);
     bool Allowed(uint32_t id, uint32_t ip) const;
     void Remove(uint32_t peerId, const char *why);
-    bool AnySessionFromIp(uint32_t ip) const;
 
     SIpscMasterConfig m_Cfg;
     CIpscMasterEvents &m_Ev;
