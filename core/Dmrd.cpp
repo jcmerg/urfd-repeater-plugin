@@ -3,6 +3,7 @@
 #include "core/Dmrd.h"
 
 #include <cstring>
+#include <string>
 
 RPT_NS_BEGIN
 
@@ -10,6 +11,12 @@ static uint32_t Get24(const uint8_t *p) { return (uint32_t(p[0]) << 16) | (uint3
 static uint32_t Get32(const uint8_t *p) { return (uint32_t(p[0]) << 24) | Get24(p + 1); }
 static void Put24(uint8_t *p, uint32_t v) { p[0] = uint8_t(v >> 16); p[1] = uint8_t(v >> 8); p[2] = uint8_t(v); }
 static void Put32(uint8_t *p, uint32_t v) { p[0] = uint8_t(v >> 24); Put24(p + 1, v); }
+
+std::string AddrText(const SAddr &a)
+{
+    return std::to_string(a.ip >> 24) + "." + std::to_string(a.ip >> 16 & 255) + "." + std::to_string(a.ip >> 8 & 255) +
+           "." + std::to_string(a.ip & 255) + ":" + std::to_string(a.port);
+}
 
 bool ParseDmrd(const uint8_t *p, size_t n, SDmrd &out)
 {

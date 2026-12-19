@@ -7,6 +7,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <vector>
 
 #include "core/Ns.h"
@@ -22,6 +23,9 @@ struct SAddr
     uint16_t port = 0;
     bool operator==(const SAddr &o) const { return ip == o.ip && port == o.port; }
 };
+
+// "a.b.c.d:port" for log lines
+std::string AddrText(const SAddr &a);
 
 struct SDmrd
 {

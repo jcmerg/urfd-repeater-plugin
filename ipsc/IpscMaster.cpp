@@ -26,12 +26,6 @@ void PutTsFlags(Bytes &b)
     b.insert(b.end(), DEFAULT_IPSC_FLAGS_BYTES.begin(), DEFAULT_IPSC_FLAGS_BYTES.end());
 }
 
-std::string AddrText(const SAddr &a)
-{
-    return std::to_string(a.ip >> 24) + "." + std::to_string(a.ip >> 16 & 255) + "." + std::to_string(a.ip >> 8 & 255) +
-           "." + std::to_string(a.ip & 255) + ":" + std::to_string(a.port);
-}
-
 std::unique_ptr<CIpscAuth> MakeAuth(const SIpscMasterConfig &c)
 {
     return std::unique_ptr<CIpscAuth>(new CIpscAuth(c.authKey ? &*c.authKey : nullptr));
