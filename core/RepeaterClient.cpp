@@ -31,15 +31,6 @@ CRepeaterClient::CRepeaterClient(const CCallsign &callsign, const CIp &ip, EProt
 	SetRawDmrId(rptrId);
 }
 
-CRepeaterClient::CRepeaterClient(const CRepeaterClient &client)
-	: CDmrmmdvmClient(client)
-	, Info(client.Info)
-	, m_Protocol(client.m_Protocol)
-	, m_ProtocolName(client.m_ProtocolName)
-	, m_RptrId(client.m_RptrId)
-{
-}
-
 // deviation from DMRMMDVMClient.cpp: IsSlotDynamicExpired takes [MMDVM]'s
 // DynamicTimeout (a static of the class); the plugin has its own
 bool CRepeaterClient::IsSlotDynamicExpiredAfter(uint8_t slot, unsigned timeout) const

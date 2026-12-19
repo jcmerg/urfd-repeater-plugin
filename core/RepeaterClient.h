@@ -36,7 +36,6 @@ class CRepeaterClient : public CDmrmmdvmClient
 {
 public:
 	CRepeaterClient(const CCallsign &, const CIp &, EProtocol, const char *protocolName, uint32_t rptrId);
-	CRepeaterClient(const CRepeaterClient &);
 	virtual ~CRepeaterClient() {}
 
 	// identity: the plugin's protocol

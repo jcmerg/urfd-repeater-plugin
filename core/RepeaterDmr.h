@@ -69,7 +69,11 @@ public:
 	void DmrdIn(const SDmrd &, const CIp &ip, uint32_t rptrId);
 	// repeater lifecycle, called by the vendor layer from the protocol's thread.
 	// AddRepeater again for a known one updates its address and its statics;
-	// nullptr when the gatekeeper refuses it
+	// nullptr when the gatekeeper refuses it, which leaves a client already there
+	// with this id in place (RemoveRepeater it to drop it). A repeater that
+	// registers again under another id, or another repeater at the address of
+	// one, gets a client of its own: the vendor layer must RemoveRepeater the
+	// old id first, or two clients share the address
 	std::shared_ptr<CRepeaterClient> AddRepeater(uint32_t rptrId, const CIp &, const std::string &statics /*"TS1=..;TS2=.."*/);
 	void RemoveRepeater(uint32_t rptrId);
 

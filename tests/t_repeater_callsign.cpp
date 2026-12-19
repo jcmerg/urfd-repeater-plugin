@@ -1,0 +1,80 @@
+#include "tests/check.h"
+
+#include <cctype>
+#include <set>
+#include <string>
+
+#include "core/RepeaterCallsign.h"
+
+using namespace RPT_NS;
+
+// urfd's CCallsign::IsValid and the suffix cut of SetCallsign, for a callsign without module
+static bool ValidUrfd(const std::string &s)
+{
+    if (s.empty() || s.size() > REPEATER_CALLSIGN_MAX || s.size() < 3)
+        return false;
+    int num = 0;
+    for (size_t i = 0; i < s.size(); i++)
+    {
+        const unsigned char c = (unsigned char)s[i];
+        if (!(std::isdigit(c) || (c >= 'A' && c <= 'Z')))
+            return false;
+        if (i < 3 && std::isdigit(c))
+            num++;
+    }
+    if (num == 3)
+        return false;
+    const size_t last = s.find_last_of("0123456789");
+    return last != std::string::npos && s.size() - 1 - last <= 3;
+}
+
+// the id back from the compact form
+static uint32_t Decode(const std::string &s)
+{
+    uint64_t q = uint64_t(s[0] - 'S');
+    for (int i = 1; i <= 5; i++)
+        q = q * 36 + uint64_t(std::isdigit((unsigned char)s[i]) ? s[i] - '0' : s[i] - 'A' + 10);
+    return uint32_t(q * 10 + uint64_t(s[6] - '0'));
+}
+
+TEST(repeater_callsign_readable)
+{
+    CHECK_EQ(RepeaterCallsignText(1234), std::string("RPT1234"));
+    CHECK_EQ(RepeaterCallsignText(123456), std::string("R123456"));
+    CHECK(ValidUrfd(RepeaterCallsignText(1)));
+    CHECK(ValidUrfd(RepeaterCallsignText(123456)));
+}
+
+TEST(repeater_callsign_compact)
+{
+    const std::string a = RepeaterCallsignText(1234567), b = RepeaterCallsignText(1234568);
+    CHECK(a != b);
+    CHECK(ValidUrfd(a));
+    CHECK(ValidUrfd(b));
+    CHECK_EQ(Decode(a), 1234567u);
+    const std::string max = RepeaterCallsignText(4294967295u);
+    CHECK(ValidUrfd(max));
+    CHECK_EQ(max.size(), REPEATER_CALLSIGN_MAX);
+    CHECK_EQ(Decode(max), 4294967295u);
+    CHECK(ValidUrfd(RepeaterCallsignText(16776415)));
+    CHECK_EQ(Decode(RepeaterCallsignText(1000000)), 1000000u);
+}
+
+TEST(repeater_callsign_unique)
+{
+    // every id up to 1.2 million distinct and valid, and samples across the whole range
+    std::set<std::string> seen;
+    bool ok = true;
+    for (uint32_t id = 0; id < 1200000; id++)
+    {
+        const std::string s = RepeaterCallsignText(id);
+        ok = ok && ValidUrfd(s) && seen.insert(s).second;
+    }
+    CHECK(ok);
+    for (uint64_t id = 1000000; id <= 4294967295u; id += 9999991)
+    {
+        const std::string s = RepeaterCallsignText(uint32_t(id));
+        ok = ok && ValidUrfd(s) && Decode(s) == uint32_t(id);
+    }
+    CHECK(ok);
+}

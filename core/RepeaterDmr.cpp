@@ -39,6 +39,7 @@
 #include "QR1676.h"
 #include "Utils.h"
 
+#include "core/RepeaterCallsign.h"
 #include "core/RepeaterDmr.h"
 
 RPT_NS_BEGIN
@@ -194,12 +195,9 @@ CCallsign CRepeaterDmrProtocol::RepeaterCallsign(uint32_t rptrId)
 		cs.SetDmrid(rptrId / 100, true);
 	if ( cs.IsValid() )
 		return cs;
-	// a repeater id is rarely in it: RPT<id>, shortened to fit a callsign
-	std::string text = "RPT" + std::to_string(rptrId);
-	if ( text.size() > CALLSIGN_LEN )
-		text = "R" + std::to_string(rptrId);
-	if ( text.size() > CALLSIGN_LEN )
-		text = text.substr(0, CALLSIGN_LEN);
+	// a repeater id is rarely in it: a valid callsign of its own (RepeaterCallsignText)
+	static_assert(REPEATER_CALLSIGN_MAX == CALLSIGN_LEN - 1, "urfd keeps CALLSIGN_LEN-1 characters of a callsign");
+	const std::string text = RepeaterCallsignText(rptrId);
 	CCallsign fallback;
 	fallback.SetCallsign(text, false);
 	fallback.SetDmrid(rptrId, false);
