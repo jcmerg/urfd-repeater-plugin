@@ -275,6 +275,7 @@ std::shared_ptr<CRepeaterClient> CRepeaterDmrProtocol::AddRepeater(uint32_t rptr
 	{
 		std::cout << m_Name << ": login " << Callsign << " (" << rptrId << ") at " << Ip << std::endl;
 		auto newClient = std::make_shared<CRepeaterClient>(Callsign, Ip, GetProtocolType(), m_Name.c_str(), rptrId);
+		newClient->SetDynamicTimeout(m_DynamicTimeout);
 		if ( client )
 		{
 			if ( client->GetIp() == Ip )
@@ -719,8 +720,7 @@ void CRepeaterDmrProtocol::CheckDynamicTimeouts(void)
 			}
 			if ( mmdvm->SwapSlotDynamicTalking(slot, false) )
 				changed = true;	// its call ended: the new expiry to the dashboard
-			// deviation from DMRMMDVMProtocol.cpp: the plugin's own DynamicTimeout
-			if ( !mmdvm->IsSlotDynamicExpiredAfter(slot, timeout) )
+			if ( !mmdvm->IsSlotDynamicExpired(slot) )
 				continue;
 			// a call from the module going out on the slot right now ends first
 			// (its stream closes, a gap in it does not end it); calls coming in
@@ -754,16 +754,18 @@ void CRepeaterDmrProtocol::LoadDynamicTimeout(bool notify)
 	const std::string key = m_Prefix + "DynamicTimeout";
 	const unsigned timeout = 60 * (g_Configure.Contains(key) ? g_Configure.GetUnsigned(key) : DMRMMDVM_DYNAMIC_TIMEOUT);
 	const unsigned old = m_DynamicTimeout.exchange(timeout);
-	if ( !notify || old == timeout )
+	if ( !notify )
 		return;
-	// a reload with another time: the dashboards get the new expiry of every repeater
+	// the repeaters take the new time (urfd's expiry and dashboards read it from
+	// them); with another time the dashboards get the new expiry of every repeater
 	CClients *clients = g_Reflector.GetClients();
 	auto it = clients->begin();
 	std::shared_ptr<CClient>client = nullptr;
 	while ( (client = clients->FindNextClient(GetProtocolType(), it)) != nullptr )
 	{
-		const auto *mmdvm = static_cast<const CDmrmmdvmClient *>(client.get());
-		if ( mmdvm->GetSlotDynamic(1) != ' ' || mmdvm->GetSlotDynamic(2) != ' ' )
+		auto *mmdvm = static_cast<CRepeaterClient *>(client.get());
+		mmdvm->SetDynamicTimeout(timeout);
+		if ( old != timeout && (mmdvm->GetSlotDynamic(1) != ' ' || mmdvm->GetSlotDynamic(2) != ' ') )
 			NotifyNodeUpdated(*client);
 	}
 	g_Reflector.ReleaseClients();

@@ -13,7 +13,7 @@ und das, auf dem er zuletzt gesendet hat.
 Das Plugin wird als `ipsc.so` geladen, seine Einstellungen stehen im Abschnitt
 `[IPSC]` der `urfd.ini`.
 
-**Voraussetzung**: urfd-ng 4.48.1 oder neuer. Das Plugin passt nur zu dem urfd,
+**Voraussetzung**: urfd-ng 4.48.2 oder neuer. Das Plugin passt nur zu dem urfd,
 gegen das es gebaut wurde (Version, Build-Optionen und Klassen-Layouts werden
 beim Laden geprüft); also nach jedem urfd-Update neu bauen.
 
@@ -194,7 +194,8 @@ Repeater-Kern (`core/RepeaterDmr.cpp`, `core/RepeaterClient.cpp`, aus urfd-ng `D
 - RPT1 im Header eines Rufs ist ebenfalls dieses Rufzeichen. MMDVM nimmt RPT1 allein aus der DMR-ID-Datenbank; bei einer Repeater-ID, die dort fehlt, ist der Header ungültig, der Ruf öffnet erst mit der ersten Sprache, und ein Ruf ohne Sprache (Link auf eine TG, TG 4000) bewirkt nichts.
 - `TalkerAlias = false` sendet gar keinen Talker Alias, weder urfds eigenen noch den der Quelle.
 - `FallbackDmrId`, `TalkerAlias` und `DynamicTimeout` sind eigene Schlüssel des Plugins und werden bei einem Reload neu gelesen; MMDVM liest `FallbackDmrId` einmal.
-- Der Ablauf des dynamischen Moduls ist der eigene des Plugins (`DynamicTimeout` aus `[IPSC]`); der von MMDVM ist eine Klassenvariable, die urfds Hotspots teilen. urfds Dashboard zeigt die Restzeit weiterhin nach dem Wert aus `[MMDVM]`.
+- Der Ablauf des dynamischen Moduls ist der eigene des Plugins (`DynamicTimeout` aus `[IPSC]`); der von MMDVM ist eine Klassenvariable, die urfds Hotspots teilen. Der Client jedes Repeaters gibt ihn urfd über `DynamicTimeout()` weiter, sodass urfds Ablaufprüfung und Dashboard ihn verwenden.
+- Das Plugin meldet DMR als Codec (`GetCodec()`); urfd leitet es wie seine DMR-Protokolle: es bekommt nur DMR-Streams, auf transcodierten Modulen die transcodierten.
 - Die Frames der Warteschlange gehen als DMRD-Sätze über das Hersteller-Protokoll hinaus, nach der Client-Sperre, statt als Datagramme an die Hotspots.
 - Der Teil von MMDVMs Task nach dem Empfang (Timeouts von Streams und wartenden Rufen, Link-TGs, TG-Lebensdauer, dynamische Module) ist `TaskDmr()`, das der Task des Hersteller-Protokolls aufruft.
 

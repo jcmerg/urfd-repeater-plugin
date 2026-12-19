@@ -22,6 +22,7 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <string>
 #include <nlohmann/json.hpp>
@@ -47,9 +48,10 @@ public:
 
 	uint32_t GetRptrId(void) const                   { return m_RptrId; }
 
-	// the slot's dynamic module ran out after timeout seconds (0: never), the
-	// plugin's own DynamicTimeout instead of [MMDVM]'s
-	bool IsSlotDynamicExpiredAfter(uint8_t slot, unsigned timeout) const;
+	// the plugin's own DynamicTimeout (seconds, 0: never) instead of [MMDVM]'s; urfd
+	// reads it from its dashboard and admin threads, the protocol sets it
+	unsigned DynamicTimeout(void) const override     { return m_DynamicTimeout; }
+	void SetDynamicTimeout(unsigned seconds)         { m_DynamicTimeout = seconds; }
 
 	// vendor fields for the admin status (mode, firmware, ...)
 	nlohmann::json Info;
@@ -58,6 +60,7 @@ private:
 	EProtocol m_Protocol = EProtocol::none;
 	std::string m_ProtocolName;
 	uint32_t m_RptrId = 0;
+	std::atomic<unsigned> m_DynamicTimeout { 60 * DMRMMDVM_DYNAMIC_TIMEOUT };
 };
 
 RPT_NS_END

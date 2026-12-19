@@ -12,7 +12,7 @@ static TGs and the one it keyed up on last.
 The plugin is loaded as `ipsc.so`, its settings are the section `[IPSC]` of
 `urfd.ini`.
 
-**Requirement**: urfd-ng 4.48.1 or later. The plugin fits only the urfd it was
+**Requirement**: urfd-ng 4.48.2 or later. The plugin fits only the urfd it was
 built against (version, build options and class layouts are checked at load
 time), so rebuild it with every urfd update.
 
@@ -191,7 +191,8 @@ Repeater core (`core/RepeaterDmr.cpp`, `core/RepeaterClient.cpp`, from urfd-ng `
 - RPT1 of a call's header is that callsign too. MMDVM takes RPT1 from the DMR ID database alone; for a repeater ID that is not in it the header is invalid and the call opens only with its first voice, and a call without voice (a link to a TG, TG 4000) does nothing.
 - `TalkerAlias = false` sends no talker alias at all, neither urfd's own nor the source's.
 - `FallbackDmrId`, `TalkerAlias` and `DynamicTimeout` are the plugin's own keys and are read again on a reload; MMDVM reads `FallbackDmrId` once.
-- The dynamic module's timeout is the plugin's own (`DynamicTimeout` of `[IPSC]`); MMDVM's is a class static shared with urfd's hotspots. urfd's dashboard still shows the time left from `[MMDVM]`'s value.
+- The dynamic module's timeout is the plugin's own (`DynamicTimeout` of `[IPSC]`), which each repeater's client hands to urfd (`DynamicTimeout()`), so urfd's expiry check and dashboard use it; MMDVM's is a class static shared with urfd's hotspots.
+- The plugin declares DMR as its codec (`GetCodec()`), so urfd routes it like its DMR protocols: it only gets DMR streams, or transcoded ones on transcoded modules.
 - The queue's frames go out as DMRD records through the vendor protocol, after the clients lock, instead of datagrams to the hotspots.
 - The part of MMDVM's task after the receive (stream and pending call timeouts, link TGs, TG TTLs, dynamic modules) is `TaskDmr()`, which the vendor protocol's task calls.
 

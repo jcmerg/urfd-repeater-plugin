@@ -67,6 +67,9 @@ public:
 	// a reload of the configuration: the keys above and the static TGs
 	void ReloadDmrConfig(void);
 
+	// urfd routes the plugin like its DMR protocols: DMR or transcoded streams only
+	ECodecType GetCodec(void) const override { return ECodecType::dmr; }
+
 	// vendor -> urfd: a DMRD frame from repeater rptrId at ip
 	void DmrdIn(const SDmrd &, const CIp &ip, uint32_t rptrId);
 	// repeater lifecycle, called by the vendor layer from the protocol's thread.
