@@ -18,8 +18,8 @@ std::array<uint8_t, 3> Rs129Parity(const std::array<uint8_t, 9> &lc, uint8_t dat
 // full LC (9 bytes) -> the 196 BPTC bits (25 bytes, MSB first, the last 4 bits are 0)
 std::array<uint8_t, 25> BptcEncodeLc(const std::array<uint8_t, 9> &lc, uint8_t dataType);
 
-// the 33 byte burst of a voice header/terminator: BPTC info bits, slot type (colour code 1) and data sync
-std::array<uint8_t, 33> BptcBuildBurst(const std::array<uint8_t, 9> &lc, uint8_t dataType);
+// the 33 byte burst of a voice header/terminator: BPTC info bits, slot type (colour code cc) and data sync
+std::array<uint8_t, 33> BptcBuildBurst(const std::array<uint8_t, 9> &lc, uint8_t dataType, uint8_t cc = 1);
 
 // the 9 byte LC of a voice header/terminator burst; false if the RS(12,9) check of either mask fails
 bool BptcDecodeLc(const uint8_t *payload33, std::array<uint8_t, 9> &lc);

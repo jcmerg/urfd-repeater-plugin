@@ -18,6 +18,7 @@
 
 #include "core/AmbeConv.h"
 #include "core/Bptc.h"
+#include "core/ColourCode.h"
 #include "ipsc/IpscConst.h"
 
 RPT_NS_BEGIN
@@ -49,7 +50,10 @@ constexpr uint8_t HBPF_DATA_SYNC = 0x2;
 
 // dmr_utils3 const.py: BS_VOICE_SYNC and EMB of bursts B..F (colour code 1, PI 0)
 const uint8_t BS_VOICE_SYNC[6] = {0x75, 0x5F, 0xD7, 0xDF, 0x75, 0xF7};
-const uint8_t EMB[5][2] = {{0x13, 0x91}, {0x17, 0x74}, {0x17, 0x74}, {0x15, 0x07}, {0x11, 0xE2}};
+constexpr uint8_t EMB_COLOUR_CODE = 1;
+const uint8_t EMB_LCSS[5] = {1, 3, 3, 2, 0};   // B first, C and D continuation, E last, F single
+// the EMB of burst pos 1..5 (B..F): {0x13, 0x91}, {0x17, 0x74}, {0x17, 0x74}, {0x15, 0x07}, {0x11, 0xE2}
+std::array<uint8_t, 2> Emb(int pos) { return EmbBytes(EMB_COLOUR_CODE, false, EMB_LCSS[pos - 1]); }
 
 constexpr size_t MAX_DELIVERY_BACKLOG = 12;   // two DMR superframes / 720 ms
 constexpr double LATE_BURST_POLL_S = 0.005;   // how often an empty slot looks for its late burst
@@ -118,9 +122,10 @@ void BuildEmbed(uint8_t *payload33, int pos, const Frag &lcBits)
         PutBits(payload33, 108, BS_VOICE_SYNC, 48);
         return;
     }
-    PutBits(payload33, 108, &EMB[pos - 1][0], 8);
+    const auto emb = Emb(pos);
+    PutBits(payload33, 108, &emb[0], 8);
     PutBits(payload33, 116, lcBits.data(), 32);
-    PutBits(payload33, 148, &EMB[pos - 1][1], 8);
+    PutBits(payload33, 148, &emb[1], 8);
 }
 
 // _build_ipsc_voice_payload: Motorola LC payload of VOICE_HEAD / VOICE_TERM (23 bytes after the burst type)
@@ -168,7 +173,7 @@ Bytes BuildSlotVoicePayload(int ts, int pos, const std::array<uint8_t, 19> &ambe
         return b;
     }
     b.insert(b.end(), emb.begin(), emb.end());
-    b.push_back(uint8_t(EMB[pos - 1][0] & 0xFE));
+    b.push_back(uint8_t(Emb(pos)[0] & 0xFE));
     return b;
 }
 

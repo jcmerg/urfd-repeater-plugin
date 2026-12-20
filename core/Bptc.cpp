@@ -6,6 +6,8 @@
 // GPLv3 or later.
 #include "core/Bptc.h"
 
+#include "core/ColourCode.h"
+
 #include <vector>
 
 RPT_NS_BEGIN
@@ -163,8 +165,6 @@ Bits Interleave19696(const Bits &data)
     return inter;
 }
 
-const uint8_t HEAD_SLOT_TYPE[20] = { 0,0,0,1,0,0,0,1,1,0,1,1,1,0,0,0,1,1,0,0 };  // SLOT_TYPE['VOICE_LC_HEAD']
-const uint8_t TERM_SLOT_TYPE[20] = { 0,0,0,1,0,0,1,0,1,0,1,0,0,1,0,1,1,0,0,1 };  // SLOT_TYPE['VOICE_LC_TERM']
 const uint8_t BS_DATA_SYNC[6] = { 0xDF, 0xF5, 0x7D, 0x75, 0xDF, 0x5D };
 
 // the 196 bits in a 264 bit burst: bits 0..97 and 166..263
@@ -198,18 +198,15 @@ std::array<uint8_t, 25> BptcEncodeLc(const std::array<uint8_t, 9> &lc, uint8_t d
 }
 
 // RYSEN ipsc_voice.py translate: SLOT_TYPE[..][:10] + BS_DATA_SYNC + SLOT_TYPE[..][-10:] around the 196 bits
-std::array<uint8_t, 33> BptcBuildBurst(const std::array<uint8_t, 9> &lc, uint8_t dataType)
+// deviation from ipsc_voice.py: the slot type is encoded (Golay(20,8)) for the colour code given; RYSEN has the
+// two slot types of colour code 1 as constants (dmr_utils3 const.py SLOT_TYPE), the default here
+std::array<uint8_t, 33> BptcBuildBurst(const std::array<uint8_t, 9> &lc, uint8_t dataType, uint8_t cc)
 {
     const auto bits = BptcEncodeLc(lc, dataType);
     std::array<uint8_t, 33> out{};
     for (int i = 0; i < 196; i++)
         SetBit(out.data(), BurstPos(i), GetBit(bits.data(), i));
-    const uint8_t *st = dataType == 2 ? TERM_SLOT_TYPE : HEAD_SLOT_TYPE;
-    for (int i = 0; i < 10; i++)
-    {
-        SetBit(out.data(), 98 + i, st[i]);
-        SetBit(out.data(), 156 + i, st[10 + i]);
-    }
+    SetBurstSlotType(out.data(), cc, dataType == 2 ? 2 : 1);
     for (int i = 0; i < 48; i++)
         SetBit(out.data(), 108 + i, GetBit(BS_DATA_SYNC, i));
     return out;
