@@ -47,6 +47,16 @@ constexpr size_t GV_PAYLOAD_OFF    = 31;
 constexpr size_t GV_MIN_LEN        = 31;
 constexpr size_t GV_HEAD_LEN       = 54;   // extended VOICE_HEAD / VOICE_TERM (Motorola / ipsc2hbp)
 constexpr size_t GV_VOICE_LEN      = 52;   // extended SLOT_VOICE burst
+// VOICE_HEAD / VOICE_TERM (Motorola layout, as ipsc2hbp captures them): the LC, its RS(12,9) parity, and the slot
+// type the repeater decoded (colour code << 4 | data type 1 or 2), without its Golay parity
+constexpr size_t GV_HEAD_LC_OFF    = 38;
+constexpr size_t GV_HEAD_RS_OFF    = 47;
+constexpr size_t GV_HEAD_SLOT_TYPE_OFF = 51;
+// SLOT_VOICE: the byte after the burst type counts the bytes that follow it; in bursts B..F the last of them is the
+// EMB the repeater decoded (colour code << 4 | PI << 3 | LCSS << 1), without its QR parity
+constexpr size_t GV_VOICE_COUNT_OFF = 31;
+constexpr uint8_t GV_VOICE_COUNT_BCDF = 0x19;   // B, C, D, F, and E without the LC repeat
+constexpr uint8_t GV_VOICE_COUNT_E    = 0x22;   // E with the LC repeat
 
 constexpr uint8_t DEFAULT_PEER_CALL_TYPE = 0x02;
 constexpr uint8_t DEFAULT_PRIVATE_PEER_CALL_TYPE = 0x01;

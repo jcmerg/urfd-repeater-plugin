@@ -28,6 +28,8 @@ struct CFake : CIpscMasterEvents
     std::vector<SReg> regs;
     std::vector<SRemoved> removed;
     std::vector<SDmrd> dmrds;
+    std::vector<std::string> info;
+    void Info(const std::string &t) override { info.push_back(t); }
     void Send(const SAddr &to, const Bytes &p) override { sent.push_back({to, p}); }
     void Registered(const SIpscSession &s, bool isNew) override { regs.push_back({s.peerId, isNew, s.addr.port}); }
     void Removed(uint32_t id, const char *why) override { removed.push_back({id, why}); }
@@ -475,4 +477,169 @@ TEST(drop_ends_session_and_it_registers_again)
     Register(m, RPT_A, {IP_A, 1}, 2);
     CHECK_EQ(m.Sessions().size(), size_t(1));
     CHECK(!ev.regs.empty() && ev.regs.back().isNew);
+}
+
+// ---- colour code (deviation from ipsc_master.py: RYSEN reads none and sends colour code 1) ----
+
+namespace
+{
+// the header of the lateentry capture on colour code cc, as repeater id sent it, with its own RTP time so that
+// each one is a new call
+Bytes HeaderOn(uint8_t cc, uint32_t id, uint8_t callSeq)
+{
+    const auto lines = ReadLines("lateentry_ipsc_in.txt");
+    Bytes b = AsFrom(lines[0], id);
+    b[5] = callSeq;
+    b[51] = uint8_t(cc << 4 | 1);
+    return b;
+}
+
+// a voice header DMRD of urfd for one repeater, a new stream each time
+SDmrd OutHead(uint32_t id, uint32_t stream)
+{
+    SDmrd d;
+    d.src = 1234567;
+    d.dst = 9001;
+    d.rptr = id;
+    d.slot = 1;
+    d.streamId = stream;
+    d.frameType = 2;
+    d.dtypeVseq = 1;
+    return d;
+}
+
+// the slot type byte of the last VOICE_HEAD sent, -1 for none
+int SentHeadSlotType(const CFake &ev)
+{
+    for (auto it = ev.sent.rbegin(); it != ev.sent.rend(); ++it)
+        if (it->pkt.size() >= GV_HEAD_LEN && (it->pkt[0] == GROUP_VOICE || it->pkt[0] == PRIVATE_VOICE) &&
+            it->pkt[GV_BURST_TYPE_OFF] == VOICE_HEAD)
+            return it->pkt[51];
+    return -1;
+}
+
+const SIpscSession *Sess(const CIpscMaster &m, uint32_t id)
+{
+    for (const auto *s : m.Sessions())
+        if (s->peerId == id)
+            return s;
+    return nullptr;
+}
+}   // namespace
+
+TEST(ipsc_colour_code_default_until_learned)
+{
+    CFake ev;
+    SIpscMasterConfig c = Cfg();
+    c.colourCode = 2;
+    CIpscMaster m(c, ev);
+    const SAddr a{IP_A, 50000};
+    Register(m, RPT_A, a);
+    const SIpscSession *s = Sess(m, RPT_A);
+    CHECK(s != nullptr);
+    if (!s)
+        return;
+    CHECK_EQ(s->colourCode, 2);
+    CHECK_EQ(std::string(ColourSourceText(s->colourSource)), std::string("default"));
+    m.SendDmrd(RPT_A, OutHead(RPT_A, 0x1001), 1.0);
+    CHECK_EQ(SentHeadSlotType(ev), 0x21);
+
+    // the repeater's header on colour code 3: learned at once, logged once
+    Feed(m, HeaderOn(3, RPT_A, 0x10), a, 2.0);
+    CHECK_EQ(s->colourCode, 3);
+    CHECK_EQ(std::string(ColourSourceText(s->colourSource)), std::string("learned"));
+    CHECK_EQ(ev.info.size(), size_t(1));
+    if (!ev.info.empty())
+        CHECK_EQ(ev.info[0], std::string("repeater 123456 is on colour code 3 (learned)"));
+    Feed(m, HeaderOn(3, RPT_A, 0x10), a, 2.1);
+    CHECK_EQ(ev.info.size(), size_t(1));
+    m.SendDmrd(RPT_A, OutHead(RPT_A, 0x1002), 3.0);
+    CHECK_EQ(SentHeadSlotType(ev), 0x31);
+
+    // another repeater keeps the default: the colour code is per peer
+    const SAddr b{IP_B, 50001};
+    Register(m, RPT_B, b);
+    m.SendDmrd(RPT_B, OutHead(RPT_B, 0x2001), 3.0);
+    CHECK_EQ(SentHeadSlotType(ev), 0x21);
+
+    // a re-registration from the same IP keeps the session and what it learned
+    Register(m, RPT_A, {IP_A, 50002}, 4.0);
+    CHECK_EQ(Sess(m, RPT_A)->colourCode, 3);
+    // a new session starts from the default again
+    Feed(m, Req(DE_REG_REQ, RPT_A, false), {IP_A, 50002}, 5.0);
+    Register(m, RPT_A, a, 6.0);
+    CHECK(Sess(m, RPT_A) && Sess(m, RPT_A)->colourCode == 2);
+}
+
+TEST(ipsc_colour_code_change_needs_two_clean_fields)
+{
+    CFake ev;
+    CIpscMaster m(Cfg(), ev);
+    const SAddr a{IP_A, 50000};
+    Register(m, RPT_A, a);
+    const SIpscSession *s = Sess(m, RPT_A);
+    if (!s)
+        return;
+    CHECK_EQ(s->colourCode, 1);
+    Feed(m, HeaderOn(1, RPT_A, 0x10), a, 1.0);
+    CHECK_EQ(std::string(ColourSourceText(s->colourSource)), std::string("learned"));
+    CHECK(ev.info.empty());   // learned the colour code in use already: no line
+
+    // a single field on another colour code changes nothing
+    Feed(m, HeaderOn(6, RPT_A, 0x11), a, 2.0);
+    CHECK_EQ(s->colourCode, 1);
+    Feed(m, HeaderOn(1, RPT_A, 0x12), a, 3.0);
+    Feed(m, HeaderOn(6, RPT_A, 0x13), a, 4.0);
+    CHECK_EQ(s->colourCode, 1);
+    // zeroed headers teach nothing and do not count
+    for (const auto &l : ReadLines("parity_in.txt"))
+        Feed(m, AsFrom(l, RPT_A), a, 4.5);
+    CHECK_EQ(s->colourCode, 1);
+    Feed(m, HeaderOn(6, RPT_A, 0x14), a, 5.0);
+    CHECK_EQ(s->colourCode, 6);
+    CHECK_EQ(ev.info.size(), size_t(1));
+
+    // the synclost capture on colour code 1 back to 1 (two clean fields), and its stray field does not move it
+    for (const auto &l : ReadLines("synclost_ipsc_in.txt"))
+        Feed(m, AsFrom(l, RPT_A), a, 6.0);
+    CHECK_EQ(s->colourCode, 1);
+    CHECK_EQ(ev.info.size(), size_t(2));
+}
+
+TEST(ipsc_colour_code_configured_wins)
+{
+    CFake ev;
+    SIpscMasterConfig c = Cfg();
+    c.colourCodes[RPT_A] = 4;
+    CIpscMaster m(c, ev);
+    const SAddr a{IP_A, 50000};
+    Register(m, RPT_A, a);
+    const SIpscSession *s = Sess(m, RPT_A);
+    if (!s)
+        return;
+    CHECK_EQ(s->colourCode, 4);
+    CHECK_EQ(std::string(ColourSourceText(s->colourSource)), std::string("configured"));
+    Feed(m, HeaderOn(3, RPT_A, 0x10), a, 1.0);
+    CHECK_EQ(s->colourCode, 4);
+    CHECK_EQ(ev.info.size(), size_t(1));
+    if (!ev.info.empty())
+        CHECK_EQ(ev.info[0], std::string("repeater 123456 transmits on colour code 3, configured 4 kept"));
+    Feed(m, HeaderOn(3, RPT_A, 0x11), a, 2.0);
+    CHECK_EQ(ev.info.size(), size_t(1));
+    m.SendDmrd(RPT_A, OutHead(RPT_A, 0x1001), 3.0);
+    CHECK_EQ(SentHeadSlotType(ev), 0x41);
+
+    // a reload: without the override the learned value, then a new default for a repeater with nothing learned
+    SIpscMasterConfig r = Cfg();
+    r.colourCode = 7;
+    m.Reconfigure(r);
+    CHECK_EQ(s->colourCode, 3);
+    CHECK_EQ(std::string(ColourSourceText(s->colourSource)), std::string("learned"));
+    Register(m, RPT_B, {IP_B, 50001});
+    CHECK_EQ(Sess(m, RPT_B)->colourCode, 7);
+    r.colourCodes[RPT_B] = 9;
+    m.Reconfigure(r);
+    CHECK_EQ(Sess(m, RPT_B)->colourCode, 9);
+    CHECK_EQ(std::string(ColourSourceText(Sess(m, RPT_B)->colourSource)), std::string("configured"));
+    CHECK_EQ(m.Sessions().size(), size_t(2));   // no session ended
 }

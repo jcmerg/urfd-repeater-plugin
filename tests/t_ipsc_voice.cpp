@@ -14,6 +14,7 @@
 
 #include "core/AmbeConv.h"
 #include "core/Bptc.h"
+#include "core/ColourCode.h"
 #include "core/Dmrd.h"
 #include "ipsc/IpscConst.h"
 #include "ipsc/IpscVoice.h"
@@ -1532,4 +1533,273 @@ TEST(embedded_lc_fallback_per_superframe)
                 CHECK(f == want);
             }
     }
+}
+
+// ---- colour code (deviation from ipsc_voice.py and ipsc2hbp translator.py: both send colour code 1) ----
+
+namespace
+{
+// what Translate reports as the colour code of each line of a capture (nullopt: none)
+std::vector<std::optional<uint8_t>> CaptureColourCodes(const std::string &name)
+{
+    std::vector<std::optional<uint8_t>> out;
+    CIpscVoice tr(MASTER_ID);
+    for (const auto &l : ReadIpscLines(name))
+    {
+        std::optional<uint8_t> cc;
+        tr.Translate(l.raw.data(), l.raw.size(), uint8_t(l.ts), uint8_t(l.burst), false, Get32(&l.raw[1]), &cc);
+        out.push_back(cc);
+    }
+    return out;
+}
+
+// the IPSC EMB byte of a burst B..F: colour code, PI, LCSS, shifted left by one (the QR parity left out)
+uint8_t IpscEmbByte(uint8_t cc, uint8_t lcss, bool pi = false) { return uint8_t(cc << 4 | (pi ? 8 : 0) | lcss << 1); }
+
+// the offset of the EMB byte of an IPSC voice burst B..F: right after the length byte's count
+size_t EmbOffset(const Bytes &p) { return 31 + p[31]; }
+
+// the lateentry capture's header and first superframe A..F (lines 0, 4..9), on colour code cc
+std::vector<Bytes> CaptureCall(uint8_t cc)
+{
+    const auto lines = ReadIpscLines("lateentry_ipsc_in.txt");
+    const uint8_t lcss[] = {1, 3, 3, 2, 0};
+    std::vector<Bytes> out{lines[0].raw};
+    out[0][51] = uint8_t(cc << 4 | 1);
+    for (int pos = 0; pos < 6; pos++)
+    {
+        Bytes p = lines[size_t(4 + pos)].raw;
+        if (pos > 0)
+            p[EmbOffset(p)] = IpscEmbByte(cc, lcss[pos - 1]);
+        out.push_back(p);
+    }
+    return out;
+}
+
+std::optional<uint8_t> TrCc(CIpscVoice &tr, const Bytes &p)
+{
+    std::optional<uint8_t> cc;
+    tr.Translate(p.data(), p.size(), 1, p[GV_BURST_TYPE_OFF], false, Get32(&p[1]), &cc);
+    return cc;
+}
+}   // namespace
+
+// where the colour code is on the IPSC wire: the byte after the RS parity of VOICE_HEAD / VOICE_TERM is the slot
+// type (colour code << 4 | data type 1 or 2), and the last byte of bursts B..F is the EMB without its parity
+// (colour code << 4 | PI << 3 | LCSS << 1). The repeater has decoded both; IPSC carries no FEC for them
+TEST(ipsc_inbound_colour_code_from_captures)
+{
+    // the ipsc2hbp captures are on colour code 1
+    for (const char *name : {"lateentry_ipsc_in.txt", "pvt_ipsc_in.txt"})
+    {
+        const auto ccs = CaptureColourCodes(name);
+        size_t clean = 0;
+        for (const auto &cc : ccs)
+            if (cc)
+            {
+                clean++;
+                CHECK_EQ(*cc, 1);
+            }
+        CHECK(clean > 20);
+        CHECK(ccs[0] == uint8_t(1));   // the header
+    }
+    CHECK(CaptureColourCodes("pvt_ipsc_in.txt").back() == uint8_t(1));   // the terminator
+
+    // the synclost capture loses sync: its damaged EMBs mostly fail the LCSS of their position; one of them
+    // (line 20, burst D, 0x06) passes as colour code 0, between clean fields on colour code 1
+    const auto lost = CaptureColourCodes("synclost_ipsc_in.txt");
+    size_t other = 0;
+    for (size_t i = 0; i < lost.size(); i++)
+        if (lost[i] && *lost[i] != 1)
+        {
+            other++;
+            CHECK(i == 0 || !lost[i - 1] || *lost[i - 1] == 1);
+        }
+    CHECK(other <= 1);
+
+    // zeroed headers, terminators and bursts teach nothing
+    for (const auto &cc : CaptureColourCodes("parity_in.txt"))
+        CHECK(!cc);
+}
+
+TEST(ipsc_inbound_colour_code_clean_fields_only)
+{
+    const auto call = CaptureCall(5);
+    {
+        CIpscVoice tr(MASTER_ID);
+        CHECK(TrCc(tr, call[0]) == uint8_t(5));    // header
+        CHECK(!TrCc(tr, call[1]));                // burst A has no EMB
+        for (size_t i = 2; i < call.size(); i++)
+            CHECK(TrCc(tr, call[i]) == uint8_t(5));
+    }
+    auto expectNone = [&](Bytes damaged, size_t at) {
+        CIpscVoice tr(MASTER_ID);
+        for (size_t i = 0; i < at; i++)
+            TrCc(tr, call[i]);
+        CHECK(!TrCc(tr, damaged));
+    };
+    Bytes h = call[0];
+    h[40] ^= 0x04;                               // an LC bit: the RS(12,9) check fails
+    expectNone(h, 0);
+    h = call[0];
+    h[51] = 0x52;                                // the data type of a terminator on a header
+    expectNone(h, 0);
+    h = call[0];
+    h[51] = 0x00;
+    expectNone(h, 0);
+    Bytes b = call[2];                           // burst B
+    b[EmbOffset(b)] = IpscEmbByte(5, 3);         // the LCSS of burst C
+    expectNone(b, 2);
+    b[EmbOffset(b)] = uint8_t(IpscEmbByte(5, 1) | 1);
+    expectNone(b, 2);
+    b[EmbOffset(b)] = IpscEmbByte(5, 1, true);   // PI
+    expectNone(b, 2);
+    b[EmbOffset(b)] = 0x00;
+    expectNone(b, 2);
+    Bytes f = call[6];                           // burst F: colour code 0 with LCSS 0 and PI 0 is all zero
+    f[EmbOffset(f)] = 0x00;
+    expectNone(f, 6);
+    // a burst without a stream has no position
+    CIpscVoice tr(MASTER_ID);
+    CHECK(!TrCc(tr, call[2]));
+    // colour code 0 is learnable from the header and bursts B..E
+    const auto zero = CaptureCall(0);
+    CIpscVoice z(MASTER_ID);
+    CHECK(TrCc(z, zero[0]) == uint8_t(0));
+    TrCc(z, zero[1]);
+    CHECK(TrCc(z, zero[2]) == uint8_t(0));
+}
+
+TEST(ipsc_inbound_dmrd_unchanged_by_colour_code)
+{
+    // the DMRD towards urfd is built as before (colour code 1), whatever the repeater's
+    const auto a = CaptureCall(1), b = CaptureCall(9);
+    CIpscVoice ta(MASTER_ID), tb(MASTER_ID);
+    for (size_t i = 0; i < a.size(); i++)
+    {
+        auto da = Tr(ta, a[i], 1), db = Tr(tb, b[i], 1);
+        CHECK(da && db);
+        if (da && db)
+            CHECK_EQ(da->payload, db->payload);
+    }
+}
+
+namespace
+{
+// a whole outbound call through Encode on colour code cc: HEAD, the bursts A..F of mark-filled DMRDs, TERM
+std::vector<Bytes> EncodeCall(uint8_t cc)
+{
+    CIpscVoice tr(MASTER_ID);
+    tr.SetColourCode(cc);
+    std::vector<Bytes> out;
+    auto add = [&](const SDmrd &d) {
+        auto p = tr.Encode(d);
+        CHECK(p.has_value());
+        if (p)
+            out.push_back(*p);
+    };
+    add(PktGenHead(SRC, DST, PEER, 1, false));
+    for (int pos = 0; pos < 6; pos++)
+    {
+        SDmrd v = VoiceDmrd(pos, uint8_t(0x21 + pos));
+        v.payload = BptcBuildBurst(VoiceLc(DST, SRC), 1);   // AMBE bits of some content, not silence
+        v.payload[pos] ^= 0x5A;
+        add(v);
+    }
+    add(TermDmrd());
+    return out;
+}
+
+// the offset of the colour code byte of an outbound packet, 0 for burst A
+size_t CcOffset(const Bytes &p)
+{
+    if (p[GV_BURST_TYPE_OFF] == VOICE_HEAD || p[GV_BURST_TYPE_OFF] == VOICE_TERM)
+        return 51;
+    return p[31] == 0x14 ? 0 : EmbOffset(p);
+}
+}   // namespace
+
+TEST(ipsc_outbound_colour_code_rewrite)
+{
+    const auto ref = EncodeCall(1);
+    CHECK_EQ(ref.size(), size_t(8));
+    // colour code 1 is the bytes as before: 0x11 / 0x12 and the EMB bytes of the CC-1 table
+    CHECK_EQ(ref[0][51], 0x11);
+    CHECK_EQ(ref[7][51], 0x12);
+    const uint8_t cc1[] = {0x12, 0x16, 0x16, 0x14, 0x10};
+    for (int pos = 1; pos < 6; pos++)
+        CHECK_EQ(ref[size_t(1 + pos)][CcOffset(ref[size_t(1 + pos)])], cc1[pos - 1]);
+    const uint8_t lcss[] = {1, 3, 3, 2, 0};
+    for (unsigned cc = 0; cc < 16; cc++)
+    {
+        const auto got = EncodeCall(uint8_t(cc));
+        CHECK_EQ(got.size(), ref.size());
+        if (got.size() != ref.size())
+            continue;
+        for (size_t i = 0; i < got.size(); i++)
+        {
+            CHECK_EQ(got[i].size(), ref[i].size());
+            if (got[i].size() != ref[i].size())
+                continue;
+            const size_t at = CcOffset(got[i]);
+            for (size_t k = 0; k < got[i].size(); k++)
+                if (k != at || at == 0)
+                    CHECK_EQ(got[i][k], ref[i][k]);   // AMBE, LC, embedded LC, headers: byte-identical
+        }
+        CHECK_EQ(got[0][51], uint8_t(cc << 4 | 1));
+        CHECK_EQ(got[7][51], uint8_t(cc << 4 | 2));
+        for (int pos = 1; pos < 6; pos++)
+        {
+            const Bytes &p = got[size_t(1 + pos)];
+            CHECK_EQ(p[CcOffset(p)], IpscEmbByte(uint8_t(cc), lcss[pos - 1]));
+            CHECK_EQ(p[CcOffset(p)], uint8_t(EmbBytes(uint8_t(cc), false, lcss[pos - 1])[0] & 0xFE));
+        }
+    }
+}
+
+TEST(ipsc_outbound_colour_code_pinned_per_stream)
+{
+    CIpscVoice tr(MASTER_ID);
+    SSent sent;
+    sent.Attach(tr);
+    tr.SetColourCode(2);
+    CHECK_EQ(tr.ColourCode(), 2);
+    tr.HandleOutbound(PktGenHead(SRC, DST, PEER, 1, false), 0.0);
+    tr.SetColourCode(5);   // learned mid-call: the open stream keeps its colour code
+    for (int pos = 0; pos < 6; pos++)
+        tr.HandleOutbound(VoiceDmrd(pos, uint8_t(0x30 + pos)), 0.060 * pos);
+    tr.HandleOutbound(TermDmrd(), 0.36);
+    for (Clock t = 0.0; t < 2.0; t += 0.005)
+        tr.Poll(t);
+    CHECK_EQ(sent.pkts.size(), size_t(8));
+    for (const auto &p : sent.pkts)
+        if (CcOffset(p))
+            CHECK_EQ(p[CcOffset(p)] >> 4, 2);
+    CHECK_EQ(sent.pkts.back()[GV_BURST_TYPE_OFF], VOICE_TERM);
+
+    // the next stream opens on the colour code in use now
+    sent.pkts.clear();
+    SDmrd head = PktGenHead(SRC, DST, PEER, 1, false);
+    head.streamId = 0x0BADF00D;
+    tr.HandleOutbound(head, 3.0);
+    CHECK_EQ(sent.pkts.size(), size_t(1));
+    if (!sent.pkts.empty())
+        CHECK_EQ(sent.pkts[0][51], 0x51);
+
+    // a stream without a voice header pins at its first burst; its synthesized terminator keeps it
+    CIpscVoice h(MASTER_ID);
+    SSent hs;
+    hs.Attach(h);
+    h.SetColourCode(7);
+    h.HandleOutbound(VoiceDmrd(0, 0x40), 0.0);
+    h.HandleOutbound(VoiceDmrd(1, 0x41), 0.06);
+    h.SetColourCode(8);
+    for (Clock t = 0.0; t < 4.0; t += 0.005)
+        h.Poll(t);
+    CHECK(hs.pkts.size() >= 3);
+    if (!hs.pkts.empty())
+        CHECK_EQ(hs.pkts.back()[GV_BURST_TYPE_OFF], VOICE_TERM);
+    for (const auto &p : hs.pkts)
+        if (CcOffset(p))
+            CHECK_EQ(p[CcOffset(p)] >> 4, 7);
 }

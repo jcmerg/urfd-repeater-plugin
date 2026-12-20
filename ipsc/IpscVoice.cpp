@@ -9,6 +9,11 @@
 // urfd's core puts its talker alias into the DMRD embedded LC, and the translator carries the embedded
 // signalling it finds in the DMRD unchanged; inbound it keeps the repeater's embedded LC fragments.
 //
+// deviation from ipsc_voice.py and ipsc2hbp translator.py: both send colour code 1 in everything they build for a
+// repeater and read none. Here the slot type of VOICE_HEAD / VOICE_TERM and the EMB byte of bursts B..F go out on
+// the colour code of the session (SetColourCode), pinned per outbound stream, and Translate reports the colour code
+// of a clean inbound field (IpscInboundColourCode). The DMRD towards urfd is built on colour code 1 as before.
+//
 // deviation from ipsc_voice.py: the Twisted reactor.callLater timers become a due time per slot that
 // Poll(now) fires and NextDeadline() reports; reactor.seconds() becomes the now argument.
 #include "ipsc/IpscVoice.h"
@@ -54,6 +59,7 @@ constexpr uint8_t EMB_COLOUR_CODE = 1;
 const uint8_t EMB_LCSS[5] = {1, 3, 3, 2, 0};   // B first, C and D continuation, E last, F single
 // the EMB of burst pos 1..5 (B..F): {0x13, 0x91}, {0x17, 0x74}, {0x17, 0x74}, {0x15, 0x07}, {0x11, 0xE2}
 std::array<uint8_t, 2> Emb(int pos) { return EmbBytes(EMB_COLOUR_CODE, false, EMB_LCSS[pos - 1]); }
+constexpr uint8_t MAX_COLOUR_CODE = 15;
 
 constexpr size_t MAX_DELIVERY_BACKLOG = 12;   // two DMR superframes / 720 ms
 constexpr double LATE_BURST_POLL_S = 0.005;   // how often an empty slot looks for its late burst
@@ -129,7 +135,8 @@ void BuildEmbed(uint8_t *payload33, int pos, const Frag &lcBits)
 }
 
 // _build_ipsc_voice_payload: Motorola LC payload of VOICE_HEAD / VOICE_TERM (23 bytes after the burst type)
-void AppendIpscVoicePayload(Bytes &b, const Lc &lc, uint8_t burstType)
+// deviation from ipsc_voice.py: the slot type byte after the RS parity is on colour code cc (RYSEN: 0x11 / 0x12)
+void AppendIpscVoicePayload(Bytes &b, const Lc &lc, uint8_t burstType, uint8_t cc)
 {
     const bool head = burstType == VOICE_HEAD;
     const auto fec = Rs129Parity(lc, head ? 1 : 2);
@@ -137,12 +144,14 @@ void AppendIpscVoicePayload(Bytes &b, const Lc &lc, uint8_t burstType)
     b.insert(b.end(), fixed, fixed + sizeof fixed);
     b.insert(b.end(), lc.begin(), lc.end());
     b.insert(b.end(), fec.begin(), fec.end());
-    const uint8_t tail[] = {0x00, uint8_t(head ? 0x11 : 0x12), 0x00, 0x00};
+    const uint8_t tail[] = {0x00, uint8_t(cc << 4 | (head ? HBPF_SLT_VHEAD : HBPF_SLT_VTERM)), 0x00, 0x00};
     b.insert(b.end(), tail, tail + sizeof tail);
 }
 
 // _build_slot_voice_payload: Motorola SLOT_VOICE payload (bytes 30.. of the packet)
-Bytes BuildSlotVoicePayload(int ts, int pos, const std::array<uint8_t, 19> &ambe, const Frag &emb, const Lc &lc)
+// deviation from ipsc_voice.py: the EMB byte of bursts B..F is on colour code cc (RYSEN: colour code 1)
+Bytes BuildSlotVoicePayload(int ts, int pos, const std::array<uint8_t, 19> &ambe, const Frag &emb, const Lc &lc,
+                            uint8_t cc)
 {
     Bytes b;
     b.push_back(ts == 2 ? SLOT2_VOICE : SLOT1_VOICE);
@@ -160,7 +169,7 @@ Bytes BuildSlotVoicePayload(int ts, int pos, const std::array<uint8_t, 19> &ambe
         b.insert(b.end(), ambe.begin(), ambe.end());
         b.insert(b.end(), emb.begin(), emb.end());
         b.insert(b.end(), lc.begin(), lc.end());
-        b.push_back(0x14);
+        b.push_back(IpscEmbByte(cc, pos));
         return b;
     }
     b.push_back(0x19);
@@ -168,12 +177,12 @@ Bytes BuildSlotVoicePayload(int ts, int pos, const std::array<uint8_t, 19> &ambe
     b.insert(b.end(), ambe.begin(), ambe.end());
     if (pos == 5)
     {
-        const uint8_t tail[] = {0x00, 0x00, 0x00, 0x00, 0x10};
+        const uint8_t tail[] = {0x00, 0x00, 0x00, 0x00, IpscEmbByte(cc, pos)};
         b.insert(b.end(), tail, tail + sizeof tail);
         return b;
     }
     b.insert(b.end(), emb.begin(), emb.end());
-    b.push_back(uint8_t(Emb(pos)[0] & 0xFE));
+    b.push_back(IpscEmbByte(cc, pos));
     return b;
 }
 
@@ -216,6 +225,43 @@ int DmrdVoicePosition(uint8_t frameType, uint8_t dtype)
 }
 
 }   // namespace
+
+uint8_t IpscEmbByte(uint8_t cc, int pos)
+{
+    return uint8_t(EmbBytes(cc, false, EMB_LCSS[pos - 1])[0] & 0xFE);
+}
+
+std::optional<uint8_t> IpscInboundColourCode(const uint8_t *p, size_t n, uint8_t burstType, int pos)
+{
+    if (burstType == VOICE_HEAD || burstType == VOICE_TERM)
+    {
+        if (n < GV_HEAD_LEN)
+            return std::nullopt;
+        const uint8_t dataType = burstType == VOICE_HEAD ? HBPF_SLT_VHEAD : HBPF_SLT_VTERM;
+        const uint8_t slotType = p[GV_HEAD_SLOT_TYPE_OFF];
+        if ((slotType & 0x0F) != dataType)
+            return std::nullopt;
+        Lc lc;
+        std::copy(p + GV_HEAD_LC_OFF, p + GV_HEAD_LC_OFF + lc.size(), lc.begin());
+        const auto fec = Rs129Parity(lc, dataType);
+        if (!std::equal(fec.begin(), fec.end(), p + GV_HEAD_RS_OFF))
+            return std::nullopt;
+        return uint8_t(slotType >> 4);
+    }
+    if (pos < 1 || pos > 5 || n <= GV_VOICE_COUNT_OFF)
+        return std::nullopt;
+    const uint8_t count = p[GV_VOICE_COUNT_OFF];
+    if (count != GV_VOICE_COUNT_BCDF && count != GV_VOICE_COUNT_E)
+        return std::nullopt;
+    const size_t at = GV_VOICE_COUNT_OFF + count;
+    if (at >= n)
+        return std::nullopt;
+    // PI 0, the LCSS of the position and a clear low bit at once; zero (colour code 0 in burst F) teaches nothing
+    const uint8_t emb = p[at];
+    if (emb == 0 || emb != IpscEmbByte(uint8_t(emb >> 4), pos))
+        return std::nullopt;
+    return uint8_t(emb >> 4);
+}
 
 // deviation from ipsc_voice.py: a slot sent late by less than a slot keeps the cadence, the next one is due
 // 60 ms after the due time of this one. RYSEN counts 60 ms from every late callback, so the lateness of each
@@ -266,6 +312,7 @@ void CIpscVoice::InitOutboundDeliveryState()
         m_DelRtpTs[ts] = 0;
         m_DelPrivate[ts] = false;
         m_DelEmbSrc[ts] = EMB_UNDECIDED;
+        m_DelCc[ts] = m_ColourCode;
     }
     m_DelStreamCtr = 0;
 }
@@ -273,6 +320,12 @@ void CIpscVoice::InitOutboundDeliveryState()
 void CIpscVoice::SetSend(SendFn fn) { m_Send = std::move(fn); }
 
 void CIpscVoice::SetSendAlias(bool on) { m_SendAlias = on; }
+
+void CIpscVoice::SetColourCode(uint8_t cc)
+{
+    if (cc <= MAX_COLOUR_CODE)
+        m_ColourCode = cc;
+}
 
 void CIpscVoice::LearnPeerHeader(const uint8_t *p, size_t n, bool privateCall)
 {
@@ -305,8 +358,10 @@ void CIpscVoice::Reset()
 }
 
 std::optional<SDmrd> CIpscVoice::Translate(const uint8_t *p, size_t n, uint8_t ts, uint8_t burstType, bool privateCall,
-                                           uint32_t peerId)
+                                           uint32_t peerId, std::optional<uint8_t> *colourCode)
 {
+    if (colourCode)
+        colourCode->reset();
     // ipsc_master.py _on_ipsc_voice drops shorter packets before translate; here the translator checks itself
     if (n < GV_MIN_LEN || (ts != 1 && ts != 2))
         return std::nullopt;
@@ -428,6 +483,8 @@ std::optional<SDmrd> CIpscVoice::Translate(const uint8_t *p, size_t n, uint8_t t
                 lcBits = (*m_OutEmbLc[ts])[pos - 1];
         }
         BuildEmbed(d.payload.data(), pos, lcBits);
+        if (colourCode)
+            *colourCode = IpscInboundColourCode(p, n, burstType, pos);
         d.frameType = pos == 0 ? HBPF_VOICE_SYNC : HBPF_VOICE;
         d.dtypeVseq = uint8_t(pos);
         m_OutFramePos[ts]++;
@@ -446,6 +503,8 @@ std::optional<SDmrd> CIpscVoice::Translate(const uint8_t *p, size_t n, uint8_t t
     d.rssi = 0;
     m_OutSeq = uint8_t(m_OutSeq + 1);
 
+    if (colourCode && (burstType == VOICE_HEAD || burstType == VOICE_TERM))
+        *colourCode = IpscInboundColourCode(p, n, burstType, 0);
     if (burstType == VOICE_TERM)
         ClearTs(ts);
     return d;
@@ -629,7 +688,7 @@ void CIpscVoice::DeliverSlot(int ts, Clock now)
     // has a silence slot with a null one anyway
     const Frag dmrdEmb = queued && m_DelPosOffset[ts] == 0 ? queued->emb : Frag{};
     const Bytes payload = BuildSlotVoicePayload(ts, pos, queued ? queued->ambe : AmbeSilenceIpsc(),
-                                                TxEmb(m_DelEmbSrc[ts], m_DelEmbLc[ts], pos, dmrdEmb), lc);
+                                                TxEmb(m_DelEmbSrc[ts], m_DelEmbLc[ts], pos, dmrdEmb), lc, m_DelCc[ts]);
     m_DelRtpTs[ts] += 480;
     const auto rtp = NextRtpHdr(ts, 0x5d);
     Send(BuildVoice(OutboundOpcode(ts), src, dst, callInfo, rtp, payload, m_DelStreamId[ts], m_DelPrivate[ts]));
@@ -646,7 +705,7 @@ Bytes CIpscVoice::BuildTermPacket(int ts, const Lc &lc, uint32_t src, uint32_t d
 {
     const uint8_t callInfo = ts == 2 ? (END_MSK | TS_CALL_MSK) : END_MSK;
     Bytes payload{VOICE_TERM};
-    AppendIpscVoicePayload(payload, lc, VOICE_TERM);
+    AppendIpscVoicePayload(payload, lc, VOICE_TERM, m_DelCc[ts]);
     const auto rtp = NextRtpHdr(ts, 0x5e);
     return BuildVoice(OutboundOpcode(ts), src, dst, callInfo, rtp, payload, m_DelStreamId[ts], m_DelPrivate[ts]);
 }
@@ -734,6 +793,9 @@ void CIpscVoice::HandleOutbound(const SDmrd &d, Clock now)
         // its stale tail audio is dropped rather than interleaved across calls
         if (m_DelHbpStream[ts] && hbpStream != *m_DelHbpStream[ts] && m_DelLc[ts])
             CloseReplacedStream(ts);
+        // deviation from ipsc_voice.py: the stream keeps the colour code it opens with, a colour code learned or
+        // reloaded during the call applies to the next one (a repeated HEAD of the open stream returned above)
+        m_DelCc[ts] = m_ColourCode;
         const Lc lc = DecodeLcFromDmrd(d);
         m_DelLc[ts] = lc;
         m_DelEmbLc[ts] = EmbeddedLcFragments(lc);
@@ -757,7 +819,7 @@ void CIpscVoice::HandleOutbound(const SDmrd &d, Clock now)
         }
         const uint8_t callInfo = ts == 2 ? TS_CALL_MSK : 0x00;
         Bytes payload{VOICE_HEAD};
-        AppendIpscVoicePayload(payload, lc, VOICE_HEAD);
+        AppendIpscVoicePayload(payload, lc, VOICE_HEAD, m_DelCc[ts]);
         const auto rtp = NextRtpHdr(ts, 0xdd);
         Send(BuildVoice(OutboundOpcode(ts), d.src, d.dst, callInfo, rtp, payload, m_DelStreamId[ts], privateCall));
         return;
@@ -798,6 +860,7 @@ void CIpscVoice::HandleOutbound(const SDmrd &d, Clock now)
             m_DelLc[ts] = lc;
             m_DelEmbLc[ts] = EmbeddedLcFragments(lc);
             m_DelPrivate[ts] = privateCall;
+            m_DelCc[ts] = m_ColourCode;
             m_DelHbpStream[ts] = hbpStream;
             m_DelStreamCtr = uint8_t(m_DelStreamCtr + 1);
             m_DelStreamId[ts] = m_DelStreamCtr;
@@ -845,9 +908,10 @@ std::optional<Bytes> CIpscVoice::Encode(const SDmrd &d)
         m_DelStreamId[ts] = m_DelStreamCtr;
         m_DelPrivate[ts] = privateCall;
         m_DelRtpTs[ts] = 0;
+        m_DelCc[ts] = m_ColourCode;
         const uint8_t callInfo = ts == 2 ? TS_CALL_MSK : 0x00;
         Bytes payload{VOICE_HEAD};
-        AppendIpscVoicePayload(payload, lc, VOICE_HEAD);
+        AppendIpscVoicePayload(payload, lc, VOICE_HEAD, m_DelCc[ts]);
         const auto rtp = NextRtpHdr(ts, 0xdd);
         return BuildVoice(privateCall ? PRIVATE_VOICE : GROUP_VOICE, d.src, d.dst, callInfo, rtp, payload,
                           m_DelStreamId[ts], privateCall);
@@ -858,7 +922,7 @@ std::optional<Bytes> CIpscVoice::Encode(const SDmrd &d)
         const Lc lc = DecodeLcFromDmrd(d);
         const uint8_t callInfo = ts == 2 ? (END_MSK | TS_CALL_MSK) : END_MSK;
         Bytes payload{VOICE_TERM};
-        AppendIpscVoicePayload(payload, lc, VOICE_TERM);
+        AppendIpscVoicePayload(payload, lc, VOICE_TERM, m_DelHbpStream[ts] ? m_DelCc[ts] : m_ColourCode);
         const auto rtp = NextRtpHdr(ts, 0x5e);
         Bytes pkt = BuildVoice(OutboundOpcode(ts), d.src, d.dst, callInfo, rtp, payload, m_DelStreamId[ts],
                                m_DelPrivate[ts]);
@@ -880,7 +944,8 @@ std::optional<Bytes> CIpscVoice::Encode(const SDmrd &d)
         }
         if (privateCall)
             m_DelPrivate[ts] = true;
-        const Bytes payload = BuildSlotVoicePayload(ts, pos, ExtractAmbeFromDmrd(d.payload), emb, lc);
+        const Bytes payload = BuildSlotVoicePayload(ts, pos, ExtractAmbeFromDmrd(d.payload), emb, lc,
+                                                    m_DelHbpStream[ts] ? m_DelCc[ts] : m_ColourCode);
         const uint8_t callInfo = ts == 2 ? TS_CALL_MSK : 0x00;
         if (pos == 0)
             m_DelRtpTs[ts] = 0;

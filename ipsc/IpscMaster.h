@@ -14,6 +14,7 @@
 #include <string>
 #include <vector>
 
+#include "core/ColourCode.h"
 #include "core/Dmrd.h"
 #include "core/Ns.h"
 #include "ipsc/IpscAuth.h"
@@ -32,9 +33,15 @@ struct SIpscMasterConfig
     unsigned maxRepeaters = 64;   // deviation from ipsc_master.py: MAX_PEERS defaults to 1 there (one master per repeater behind ipsc_proxy.py); this star topology serves many repeaters on one master
     bool tsPreferCallInfo = false;
     bool talkerAlias = true;
+    // deviation from ipsc_master.py: [IPSC] ColourCode (before one is learned) and ColourCode<id> (over a learned
+    // one); RYSEN sends colour code 1
+    uint8_t colourCode = 1;
+    std::map<uint32_t, uint8_t> colourCodes;   // by peer ID
 };
 
-struct SIpscSession
+// deviation from ipsc_master.py: the session's colour code (SColourCodeState: what goes to the repeater, and the
+// one learned from the clean fields of its voice); it lives as long as the session, a re-registration keeps it
+struct SIpscSession : SColourCodeState
 {
     uint32_t peerId = 0;
     SAddr addr;
@@ -53,6 +60,7 @@ public:
     virtual void Removed(uint32_t peerId, const char *why) = 0;   // "deregistered", "timeout", "not allowed", "reconfigured"
     virtual void DmrdIn(const SIpscSession &s, const SDmrd &d) = 0;
     virtual void Debug(const std::string &) {}   // dropped packets (XCMP/XNL, data, unknown opcodes)
+    virtual void Info(const std::string &) {}    // always logged: a learned colour code
 };
 
 class CIpscMaster
@@ -78,6 +86,8 @@ private:
     void SendPacket(const SAddr &to, const Bytes &packet);
     void SendPeerList(const SIpscSession &s, const SAddr &to);
     bool Allowed(uint32_t id, uint32_t ip) const;
+    // the session's colour code from ColourCode<id>, the learned one or [IPSC] ColourCode, to its voice
+    void ApplyColourCode(SIpscSession &s);
     void Remove(uint32_t peerId, const char *why);
 
     SIpscMasterConfig m_Cfg;

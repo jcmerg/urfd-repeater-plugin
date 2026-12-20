@@ -7,6 +7,7 @@
 #include <array>
 #include <cstdint>
 #include <iostream>
+#include <map>
 #include <string>
 
 #include "Reflector.h"
@@ -17,6 +18,7 @@
 #include "core/Version.h"
 
 #include "ipsc/IpscAuth.h"
+#include "ipsc/IpscConfig.h"
 #include "ipsc/IpscProtocol.h"
 
 RPT_NS_BEGIN
@@ -67,6 +69,7 @@ bool CIpscPlugin::Configure(CConfigure &cfg, const CIniSection &section)
 	const std::string err = std::string("ERROR: [") + IPSC_NAME + "] ";
 	bool rval = false;
 	CRepeaterIni ini(IPSC_PREFIX, IPSC_NAME);
+	std::map<uint32_t, uint8_t> colourCodes;	// ColourCode<id>, by ID
 
 	cfg.Set(IpscKeys::enable, false);
 	cfg.Set(IpscKeys::port, 56002u);
@@ -74,6 +77,8 @@ bool CIpscPlugin::Configure(CConfigure &cfg, const CIniSection &section)
 	// deviation from ipsc_master.py: MAX_PEERS defaults to 1 there; one master here serves many repeaters (star topology)
 	cfg.Set(IpscKeys::maxrepeaters, 64u);
 	cfg.Set(IpscKeys::tsprefer, false);
+	cfg.Set(IpscKeys::colourcode, 1u);
+	cfg.Set(IpscKeys::colourcodes, std::string());
 	ini.SetDefaults(cfg);
 
 	for (const auto &[key, value] : section)
@@ -97,11 +102,34 @@ bool CIpscPlugin::Configure(CConfigure &cfg, const CIniSection &section)
 			cfg.Set(IpscKeys::maxrepeaters, CConfigure::ParseUnsigned(value, "IPSC MaxRepeaters", 1, 1024, 64));
 		else if (key == "TsPreferCallInfo")
 			cfg.Set(IpscKeys::tsprefer, IS_TRUE(value[0]));
+		// deviation from RYSEN's [IPSC] section: the colour code of what goes to a repeater before one is
+		// learned from it, and the colour code of one repeater over a learned one (RYSEN sends colour code 1)
+		else if (key == "ColourCode")
+		{
+			uint8_t cc = 1;
+			if (ParseColourCode(value, cc))
+				cfg.Set(IpscKeys::colourcode, unsigned(cc));
+			else
+			{
+				std::cerr << err << "ColourCode: " << value << " is not a colour code 0-15" << std::endl;
+				rval = true;
+			}
+		}
+		else if (key.compare(0, 10, "ColourCode") == 0)
+		{
+			std::string error;
+			if (!AddColourCodeOverride(colourCodes, key.substr(10), value, error))
+			{
+				std::cerr << err << error << std::endl;
+				rval = true;
+			}
+		}
 		else if (!ini.Key(cfg, key, value, rval))
 			std::cerr << "WARNING: [" << IPSC_NAME << "] " << key << " is no setting; ignored" << std::endl;
 	}
 	if (ini.Finish(cfg))
 		rval = true;
+	cfg.Set(IpscKeys::colourcodes, ColourCodesText(colourCodes));
 
 	if (!cfg.GetBoolean(IpscKeys::enable))
 		return rval;
@@ -154,7 +182,9 @@ nlohmann::json RepeaterRows(CProtocol *proto)
 			{"flags", r.flags},
 			{"protocol", r.protocol},
 			{"ts1", r.ts1},
-			{"ts2", r.ts2}
+			{"ts2", r.ts2},
+			{"colour_code", r.colourCode},
+			{"colour_code_source", r.colourCodeSource}
 		});
 	return rows;
 }
@@ -226,6 +256,7 @@ nlohmann::json CIpscPlugin::AdminUi(void) const
 				{{"key", "software"}, {"label", "Version"}},
 				{{"key", "ts1"}, {"label", "TS1"}},
 				{{"key", "ts2"}, {"label", "TS2"}},
+				{{"key", "colour_code"}, {"label", "CC"}},
 				{{"key", "since"}, {"label", "Since"}, {"format", "time"}},
 				{{"key", "last_keepalive"}, {"label", "Last keep-alive"}, {"format", "time"}}
 			})},

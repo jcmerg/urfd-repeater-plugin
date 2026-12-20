@@ -30,6 +30,15 @@ std::unique_ptr<CIpscAuth> MakeAuth(const SIpscMasterConfig &c)
 {
     return std::unique_ptr<CIpscAuth>(new CIpscAuth(c.authKey ? &*c.authKey : nullptr));
 }
+
+// ColourCode<id>
+std::optional<uint8_t> ConfiguredColourCode(const SIpscMasterConfig &c, uint32_t peerId)
+{
+    const auto it = c.colourCodes.find(peerId);
+    if (it == c.colourCodes.end())
+        return std::nullopt;
+    return it->second;
+}
 }   // namespace
 
 CIpscMaster::CIpscMaster(const SIpscMasterConfig &cfg, CIpscMasterEvents &ev) : m_Cfg(cfg), m_Ev(ev), m_Auth(MakeAuth(cfg))
@@ -48,6 +57,13 @@ bool CIpscMaster::Allowed(uint32_t id, uint32_t ip) const
     if (!m_Cfg.allowedIds.empty() && !m_Cfg.allowedIds.count(id))
         return false;
     return true;
+}
+
+void CIpscMaster::ApplyColourCode(SIpscSession &s)
+{
+    s.ApplyColourSource(ConfiguredColourCode(m_Cfg, s.peerId), m_Cfg.colourCode);
+    if (s.voice)
+        s.voice->SetColourCode(s.colourCode);
 }
 
 void CIpscMaster::Remove(uint32_t peerId, const char *why)
@@ -131,6 +147,7 @@ void CIpscMaster::OnRegReq(const uint8_t *p, size_t n, const SAddr &from, Clock 
         s->since = now;
         s->voice.reset(new CIpscVoice(m_Cfg.masterId, m_Cfg.tsPreferCallInfo));
         s->voice->SetSendAlias(m_Cfg.talkerAlias);
+        ApplyColourCode(*s);
         SIpscSession *raw = s.get();
         // the session signs and sends what its translator builds, to the address the session has now
         s->voice->SetSend([this, raw](const Bytes &pkt) { SendPacket(raw->addr, pkt); });
@@ -249,7 +266,17 @@ void CIpscMaster::OnVoice(const uint8_t *p, size_t n, const SAddr &from, bool pr
     else
         ts = (burstType & 0x80) ? 2 : 1;
 
-    auto d = s.voice->Translate(p, n, ts, burstType, privateCall, peerId);
+    std::optional<uint8_t> cc;
+    auto d = s.voice->Translate(p, n, ts, burstType, privateCall, peerId, &cc);
+    // deviation from ipsc_master.py: the colour code of a clean field teaches the session (RYSEN reads none)
+    if (cc)
+    {
+        const std::string line = s.LearnFromField(*cc, ConfiguredColourCode(m_Cfg, peerId), m_Cfg.colourCode,
+                                                  "repeater " + std::to_string(peerId));
+        s.voice->SetColourCode(s.colourCode);
+        if (!line.empty())
+            m_Ev.Info(line);
+    }
     if (!d || d->streamId == 0)   // a null stream ID is dropped
         return;
     m_Ev.DmrdIn(s, *d);
@@ -330,7 +357,11 @@ void CIpscMaster::Reconfigure(const SIpscMasterConfig &cfg)
         if (!Allowed(kv.first, kv.second->addr.ip))
             drop.push_back(kv.first);
         else
+        {
             kv.second->voice->SetSendAlias(cfg.talkerAlias);
+            // [IPSC] ColourCode or a ColourCode<id> may have changed
+            ApplyColourCode(*kv.second);
+        }
     }
     for (uint32_t id : drop)
         Remove(id, "not allowed");

@@ -4,6 +4,7 @@
 // Copyright (C) 2026 Jens-Christian Merg (DL4JC)
 // Licensed under the GNU General Public License v3 or later
 
+#include <algorithm>
 #include <cmath>
 #include <ctime>
 #include <iostream>
@@ -12,6 +13,7 @@
 #include "core/Version.h"
 
 #include "ipsc/IpscAuth.h"
+#include "ipsc/IpscConfig.h"
 #include "core/RepeaterConfig.h"
 #include "core/RepeaterHost.h"
 #include "ipsc/IpscPeerMeta.h"
@@ -64,6 +66,8 @@ SIpscMasterConfig CIpscProtocol::MasterConfig(void)
 	c.maxRepeaters = ConfigUnsigned(IpscKeys::maxrepeaters, 64);
 	c.tsPreferCallInfo = ConfigBool(IpscKeys::tsprefer, false);
 	c.talkerAlias = ConfigBool(IpscKeys::talkeralias, true);
+	c.colourCode = uint8_t(std::min(ConfigUnsigned(IpscKeys::colourcode, 1), 15u));	// checked by Configure
+	ParseColourCodesText(ConfigString(IpscKeys::colourcodes), c.colourCodes);
 	return c;
 }
 
@@ -283,6 +287,11 @@ void CIpscProtocol::Debug(const std::string &text)
 		std::cout << IPSC_NAME << ": " << text << std::endl;
 }
 
+void CIpscProtocol::Info(const std::string &text)
+{
+	std::cout << IPSC_NAME << ": " << text << std::endl;
+}
+
 ////////////////////////////////////////////////////////////////////////////////////////
 // admin
 
@@ -310,6 +319,8 @@ std::vector<SIpscRepeaterInfo> CIpscProtocol::GetRepeaters(void) const
 			r.slots = TrimRight(f.at("SLOTS"));
 			r.flags = Hex(f.at("IPSC_FLAGS"));
 			r.protocol = Hex(f.at("IPSC_PROTOCOL"));
+			r.colourCode = s->colourCode;
+			r.colourCodeSource = ColourSourceText(s->colourSource);
 			out.push_back(r);
 		}
 	}

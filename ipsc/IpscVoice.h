@@ -23,6 +23,19 @@ RPT_NS_BEGIN
 // overdue slots are never fired back to back
 Clock PacedNextDeadline(Clock previous, Clock now);
 
+// deviation from ipsc_voice.py and ipsc2hbp translator.py: the colour code an IPSC voice packet of a repeater
+// carries, if its field is clean, else nothing. IPSC carries the fields the repeater decoded, without their FEC:
+// the slot type of VOICE_HEAD / VOICE_TERM (colour code << 4 | data type) after the LC's RS(12,9) parity, and the
+// EMB of bursts B..F (colour code << 4 | PI << 3 | LCSS << 1) as their last byte. Clean is: a header or terminator
+// of the extended layout whose data type is its own and whose LC passes its RS(12,9) check; a burst at a known
+// superframe position pos (1..5 for B..F) whose EMB byte has PI 0, the LCSS of that position, a clear low bit,
+// and is not zero. Neither RYSEN nor ipsc2hbp reads a colour code
+std::optional<uint8_t> IpscInboundColourCode(const uint8_t *p, size_t n, uint8_t burstType, int pos);
+
+// the IPSC EMB byte of burst pos 1..5 (B..F) on colour code cc, PI 0: the first byte of the QR(16,7) EMB without
+// its parity bit
+uint8_t IpscEmbByte(uint8_t cc, int pos);
+
 // one per repeater session: RYSEN IpscVoiceTranslator
 class CIpscVoice
 {
@@ -35,12 +48,17 @@ public:
     // _send_alias: false when the repeater's OPTIONS say ALIAS=0; then the voice LC goes out
     // in the embedded signalling instead of what the DMRD carries
     void SetSendAlias(bool on);
+    // deviation from ipsc_voice.py: the colour code of the outbound streams opened from now on (0..15, 1 by
+    // default; others ignored); an open stream keeps the one it opened with. RYSEN sends colour code 1
+    void SetColourCode(uint8_t cc);
+    uint8_t ColourCode() const { return m_ColourCode; }
     void LearnPeerHeader(const uint8_t *p, size_t n, bool privateCall);   // learn_peer_header
 
     // inbound: GROUP_VOICE/PRIVATE_VOICE packet (auth already stripped) -> DMRD, or nothing.
-    // peerId is the packet's IPSC peer ID (bytes 1..4) as the session checked it
+    // peerId is the packet's IPSC peer ID (bytes 1..4) as the session checked it. colourCode, when given, gets
+    // the colour code of a clean field of the packet (IpscInboundColourCode at the burst's position), else nothing
     std::optional<SDmrd> Translate(const uint8_t *p, size_t n, uint8_t ts, uint8_t burstType, bool privateCall,
-                                   uint32_t peerId);
+                                   uint32_t peerId, std::optional<uint8_t> *colourCode = nullptr);
 
     // outbound: urfd DMRD -> IPSC packets through SendFn; HEAD/TERM at once, voice paced at 60 ms
     void HandleOutbound(const SDmrd &d, Clock now);
@@ -99,6 +117,7 @@ private:
     bool m_TsPreferCallInfo;
     SendFn m_Send;
     bool m_SendAlias = true;
+    uint8_t m_ColourCode = 1;
 
     // inbound (RYSEN _out_*: out towards the router)
     std::array<std::optional<uint32_t>, 3> m_OutStreamId;
@@ -130,6 +149,7 @@ private:
     std::array<uint32_t, 3> m_DelRtpTs{};
     std::array<bool, 3> m_DelPrivate{};
     std::array<int, 3> m_DelEmbSrc{};
+    std::array<uint8_t, 3> m_DelCc{};                    // the colour code of the stream, pinned when it opens
     uint8_t m_DelStreamCtr = 0;
 
     std::mt19937 m_Rng;

@@ -43,6 +43,8 @@ namespace IpscKeys
 	const std::string debug         = "ipscDebug";
 	const std::string repeater      = "ipscRepeater";        // + <id>: the repeater's static TGs
 	const std::string tg            = "ipscTG";              // + <n>: the TG map
+	const std::string colourcode    = "ipscColourCode";      // before a repeater's own is learned
+	const std::string colourcodes   = "ipscColourCodes";     // ColourCode<id> lines: "<id>=<n>;..."
 }
 
 // one repeater for the admin socket
@@ -54,6 +56,8 @@ struct SIpscRepeaterInfo
 	int64_t since = 0, lastKeepalive = 0;	// Unix time
 	std::string mode, software, slots, flags, protocol;
 	std::string ts1, ts2;	// the slot's modules, static ones first
+	unsigned colourCode = 1;	// what goes to the repeater
+	std::string colourCodeSource;	// default, learned or configured
 };
 
 class CIpscProtocol : public CRepeaterDmrProtocol, public CIpscMasterEvents
@@ -81,6 +85,7 @@ protected:
 	void Removed(uint32_t peerId, const char *why) override;
 	void DmrdIn(const SIpscSession &s, const SDmrd &d) override;
 	void Debug(const std::string &) override;
+	void Info(const std::string &) override;
 
 private:
 	static SIpscMasterConfig MasterConfig(void);	// from g_Configure
