@@ -93,6 +93,7 @@ private:
         uint32_t seq = 0;
         bool privateCall = false;
         uint32_t lastSrc = 0, lastDst = 0;
+        bool embVoiceLc = false;   // this superframe's bursts B..E carry the voice LC (the DMRD's had none)
     };
 
     std::optional<uint32_t> NewStreamId();

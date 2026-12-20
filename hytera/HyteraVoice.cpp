@@ -49,6 +49,44 @@ constexpr uint8_t FLCO_GROUP = 0x00;
 constexpr uint8_t FLCO_PRIVATE = 0x03;
 constexpr uint8_t LC_DATA_TYPE_TERMINATOR = 2;
 
+// the 48 bit field between the AMBE halves of a voice burst: EMB (8 bits), embedded LC fragment (32), EMB (8)
+constexpr int EMB_FIRST_BIT = 108;
+constexpr int EMB_LC_BIT = 116;
+constexpr int EMB_LAST_BIT = 148;
+// EMB of bursts B..E (colour code 1, PI 0, LCSS first, continuation, continuation, last), as ipsc/IpscVoice.cpp
+const uint8_t EMB_B_TO_E[4][2] = {{0x13, 0x91}, {0x17, 0x74}, {0x17, 0x74}, {0x15, 0x07}};
+
+bool GetBit(const uint8_t *p, int i) { return (p[i / 8] >> (7 - i % 8)) & 1; }
+void SetBit(uint8_t *p, int i, bool v)
+{
+    const uint8_t m = uint8_t(0x80 >> (i % 8));
+    if (v)
+        p[i / 8] |= m;
+    else
+        p[i / 8] &= uint8_t(~m);
+}
+void PutBits(uint8_t *dst, int at, const uint8_t *src, int nbits)
+{
+    for (int i = 0; i < nbits; i++)
+        SetBit(dst, at + i, GetBit(src, i));
+}
+
+// no embedded LC in the burst: its 32 LC bits are all zero (urfd leaves every other superframe so)
+bool NullEmbeddedLc(const std::array<uint8_t, 33> &burst)
+{
+    for (int i = 0; i < 32; i++)
+        if (GetBit(burst.data(), EMB_LC_BIT + i))
+            return false;
+    return true;
+}
+
+// FLCO, FID, service options, destination, source
+std::array<uint8_t, 9> VoiceLc(bool privateCall, uint32_t dst, uint32_t src)
+{
+    return {privateCall ? FLCO_PRIVATE : FLCO_GROUP, 0x00, 0x00, uint8_t(dst >> 16), uint8_t(dst >> 8), uint8_t(dst),
+            uint8_t(src >> 16), uint8_t(src >> 8), uint8_t(src)};
+}
+
 // Hytera burst marker of each DMRD voice data type 0..5 (OUTBOUND_SLOT_TYPE)
 std::optional<uint16_t> OutboundSlotType(uint8_t dtype)
 {
@@ -334,7 +372,25 @@ std::optional<CHyteraVoice::SEncoded> CHyteraVoice::Encode(const SDmrd &d, uint8
             return Emit(ts, PACKET_CALL_START, SLOT_HYTERA_SYNC, d.src, d.dst, SyncPayload(d.src, d.dst), true, d.unit,
                         false);
         }
-        return Emit(ts, PACKET_MEDIA, *slotType, d.src, d.dst, payload, false, out.privateCall, true);
+        // deviation from hytera_voice.py: a superframe without embedded LC (its burst B has none; urfd leaves every
+        // other superframe so, for MMDVMHost to fill in) gets the voice LC in bursts B..E, so that a radio joining
+        // late learns the call. RYSEN passes the burst unchanged, as its Homebrew sources carry MMDVMHost's LC. The
+        // choice holds for the whole superframe, so it never mixes two LCs (as ipsc/IpscVoice.cpp)
+        std::array<uint8_t, 33> burst = d.payload;
+        const uint8_t pos = d.dtypeVseq;
+        if (pos == 1)
+            out.embVoiceLc = NullEmbeddedLc(burst);
+        else if (pos == 0)
+            out.embVoiceLc = false;
+        if (pos >= 1 && pos <= 4 && out.embVoiceLc)
+        {
+            const auto frag = EmbeddedLcFragments(VoiceLc(out.privateCall, d.dst, d.src))[pos - 1];
+            PutBits(burst.data(), EMB_FIRST_BIT, &EMB_B_TO_E[pos - 1][0], 8);
+            PutBits(burst.data(), EMB_LC_BIT, frag.data(), 32);
+            PutBits(burst.data(), EMB_LAST_BIT, &EMB_B_TO_E[pos - 1][1], 8);
+        }
+        return Emit(ts, PACKET_MEDIA, *slotType, d.src, d.dst, *DmrdPayloadToHytera(burst.data(), burst.size(), quality),
+                    false, out.privateCall, true);
     }
 
     if (d.frameType == HBPF_DATA_SYNC && d.dtypeVseq == HBPF_SLT_VTERM)
@@ -362,9 +418,7 @@ std::optional<CHyteraVoice::SEncoded> CHyteraVoice::SynthesizeTerm(uint8_t ts)
     if (!OutStreamOpen(ts))
         return std::nullopt;
     const SOutSlot &out = m_Out[ts];
-    const std::array<uint8_t, 9> lc = {out.privateCall ? FLCO_PRIVATE : FLCO_GROUP, 0x00, 0x00,
-                                       uint8_t(out.lastDst >> 16), uint8_t(out.lastDst >> 8), uint8_t(out.lastDst),
-                                       uint8_t(out.lastSrc >> 16), uint8_t(out.lastSrc >> 8), uint8_t(out.lastSrc)};
+    const auto lc = VoiceLc(out.privateCall, out.lastDst, out.lastSrc);
     const auto burst = BptcBuildBurst(lc, LC_DATA_TYPE_TERMINATOR);
     const auto payload = *DmrdPayloadToHytera(burst.data(), burst.size());
     auto e = Emit(ts, PACKET_TERMINATOR, SLOT_VOICE_LC_TERMINATOR, out.lastSrc, out.lastDst, payload, false,

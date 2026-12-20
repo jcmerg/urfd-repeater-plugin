@@ -538,3 +538,84 @@ TEST(hytera_set_peer_id_is_dmrd_rptr)
     CHECK(r.dmrd.has_value());
     CHECK_EQ(r.dmrd->rptr, 123457u);
 }
+
+namespace
+{
+// a DMRD voice burst whose embedded LC bits (116..147) are all zero, the EMB left as it is
+SDmrd WithoutEmbeddedLc(SDmrd d)
+{
+    for (int i = 116; i < 148; i++)
+        d.payload[i / 8] &= uint8_t(~(0x80 >> (i % 8)));
+    return d;
+}
+
+// the 32 embedded LC bits and the 16 EMB bits of an outbound media packet's burst
+std::array<uint8_t, 4> SentFragment(const Bytes &packet)
+{
+    auto b = *HyteraPayloadToDmrd(packet.data() + MEDIA_PAYLOAD_OFFSET, MEDIA_PAYLOAD_LEN);
+    std::array<uint8_t, 4> f{};
+    for (int i = 0; i < 32; i++)
+        if ((b[(116 + i) / 8] >> (7 - (116 + i) % 8)) & 1)
+            f[i / 8] |= uint8_t(0x80 >> (i % 8));
+    return f;
+}
+
+Bytes SentEmb(const Bytes &packet)
+{
+    auto b = *HyteraPayloadToDmrd(packet.data() + MEDIA_PAYLOAD_OFFSET, MEDIA_PAYLOAD_LEN);
+    Bytes e(2, 0);
+    for (int i = 0; i < 8; i++)
+    {
+        if ((b[(108 + i) / 8] >> (7 - (108 + i) % 8)) & 1)
+            e[0] |= uint8_t(0x80 >> i);
+        if ((b[(148 + i) / 8] >> (7 - (148 + i) % 8)) & 1)
+            e[1] |= uint8_t(0x80 >> i);
+    }
+    return e;
+}
+} // namespace
+
+TEST(hytera_superframe_without_embedded_lc_gets_voice_lc)
+{
+    CHyteraVoice v(PEER_ID);
+    const uint32_t stream = 0x0a0b0c0d;
+    CHECK(v.Encode(Dmrd(0x21, stream, 1234567, 9002)).has_value());
+    CHECK(v.Encode(WithoutEmbeddedLc(Dmrd(0x10, stream, 1234567, 9002))).has_value());
+    const auto want = EmbeddedLcFragments({0x00, 0x00, 0x00, 0x00, 0x23, 0x2a, 0x12, 0xd6, 0x87});
+    const char *emb[4] = {"1391", "1774", "1774", "1507"};
+    std::array<std::array<uint8_t, 4>, 4> got{};
+    for (uint8_t pos = 1; pos <= 4; pos++)
+    {
+        auto e = v.Encode(WithoutEmbeddedLc(Dmrd(pos, stream, 1234567, 9002)));
+        CHECK(e.has_value());
+        if (!e)
+            continue;
+        got[pos - 1] = SentFragment(e->packet);
+        CHECK_EQ(Bytes(got[pos - 1].begin(), got[pos - 1].end()), Bytes(want[pos - 1].begin(), want[pos - 1].end()));
+        CHECK_EQ(SentEmb(e->packet), FromHex(emb[pos - 1]));
+        // the AMBE bits stay
+        auto b = *HyteraPayloadToDmrd(e->packet.data() + MEDIA_PAYLOAD_OFFSET, MEDIA_PAYLOAD_LEN);
+        CHECK_EQ(Bytes(b.begin(), b.begin() + 13), Bytes(Payload().begin(), Payload().begin() + 13));
+        CHECK_EQ(Bytes(b.begin() + 20, b.end()), Bytes(Payload().begin() + 20, Payload().end()));
+    }
+    const auto lc = EmbeddedLcDecode(got);
+    CHECK_EQ(Bytes(lc.begin(), lc.end()), FromHex("00000000232a12d687"));
+}
+
+TEST(hytera_superframe_with_embedded_lc_is_unchanged)
+{
+    CHyteraVoice v(PEER_ID);
+    const uint32_t stream = 0x0a0b0c0e;
+    CHECK(v.Encode(Dmrd(0x21, stream)).has_value());
+    CHECK(v.Encode(Dmrd(0x10, stream)).has_value());
+    // burst B carries an embedded LC (a talker alias block, a GPS LC): B..E go out as urfd sent them, even when a
+    // later fragment of the superframe is null
+    auto b = v.Encode(Dmrd(0x01, stream));
+    auto c = v.Encode(WithoutEmbeddedLc(Dmrd(0x02, stream)));
+    CHECK(b && c);
+    if (!b || !c)
+        return;
+    CHECK(*HyteraPayloadToDmrd(b->packet.data() + MEDIA_PAYLOAD_OFFSET, MEDIA_PAYLOAD_LEN) == Payload());
+    CHECK(*HyteraPayloadToDmrd(c->packet.data() + MEDIA_PAYLOAD_OFFSET, MEDIA_PAYLOAD_LEN) ==
+          WithoutEmbeddedLc(Dmrd(0x02, stream)).payload);
+}
