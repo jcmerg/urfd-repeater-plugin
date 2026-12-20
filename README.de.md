@@ -168,14 +168,20 @@ einem Master getestet, `doc/hytera.md`); einen Firmware-Schalter gibt es nicht.
   Hytera-Unterstützung an RD985, RD625 und HR1065 im Feld getestet wurde.
 - Colour Code: Was an einen Repeater geht, trägt seinen Colour Code (den Slot
   Type von Header und Terminator, den EMB der Sprach-Bursts B bis F, das
-  Mediafeld an Offset 20). Der Master lernt ihn je Sitzung aus dem, was der
-  Repeater sendet: den Slot Types seiner Header und Terminatoren und den EMBs
-  seiner Sprach-Bursts, nur aus Feldern ohne Bitfehler; ein Wechsel wird
-  einmal protokolliert. Bis der Repeater gesendet hat, gilt `ColourCode`
-  (Vorgabe 1); eine `Identity`-Zeile mit `CC<n>` legt ihn fest und schlägt den
-  gelernten (eine Abweichung wird einmal protokolliert). Gegen den Simulator
-  auf Colour Code 3 getestet, nicht an einem echten Repeater mit anderem
-  Colour Code als 1.
+  Mediafeld an Offset 20; Terminatoren behalten dort Nullen). Der Master lernt
+  ihn je Sitzung aus dem, was der Repeater sendet: den Slot Types seiner
+  Header und Terminatoren und den EMBs seiner Sprach-Bursts, nur aus Feldern
+  ohne Bitfehler, die nicht ganz null sind. Das erste solche Feld setzt ihn;
+  ein Wechsel braucht den neuen Wert in zwei aufeinanderfolgenden Feldern und
+  wird einmal protokolliert. Ein Ruf, der schon hinausgeht, behält den Colour
+  Code, mit dem er begann. Bis ein Feld ohne Bitfehler angekommen ist, gilt
+  `ColourCode` (Vorgabe 1); eine `Identity`-Zeile mit `CC<n>` legt ihn fest
+  und schlägt den gelernten (eine Abweichung wird einmal protokolliert). Eine
+  neue Anmeldung vergisst den gelernten Wert (hinter derselben IP kann sich
+  ein anderer Repeater anmelden): ausgehend gilt wieder `ColourCode`, bis der
+  Repeater erneut sendet; für einen Repeater, der nicht auf Colour Code 1
+  ist, daher `CC<n>` setzen. Gegen den Simulator auf Colour Code 3 getestet,
+  nicht an einem echten Repeater mit anderem Colour Code als 1.
 
 ## Hytera-Konfiguration (urfd.ini)
 
@@ -184,7 +190,7 @@ einem Master getestet, `doc/hytera.md`); einen Firmware-Schalter gibt es nicht.
 Enable = true
 Port = 50000
 MaxRepeaters = 16                  # Dienst-Ports 50001-50032
-AllowedIds = 123456,123457         # leer: jeder Repeater
+AllowedIds = 123456,123457,123458  # leer: jeder Repeater
 Identity123457 = 192.0.2.10,HMTP   # ein HR1065 ohne RDAC unter dieser IP ist 123457
 Identity123458 = 192.0.2.11,CC3    # Repeater 123458 unter dieser IP, immer Colour Code 3
 ColourCode = 1                     # bevor ein Repeater gesendet hat
@@ -200,7 +206,7 @@ Die Schlüssel liegen als `hytera<Key>` in urfds Konfiguration.
 | `Port` | 50000 | UDP-Port für P2P, 1024–65534; `Port + 2*MaxRepeaters` darf 65535 nicht übersteigen; eine Änderung braucht einen Neustart |
 | `MaxRepeaters` | 16 | Repeater gleichzeitig, 1–256; die Dienst-Ports sind `Port+1` … `Port+2*MaxRepeaters` (Repeater-Paar i: DMR `Port+1+2i`, RDAC `Port+2+2i`); eine Änderung braucht einen Neustart |
 | `Identity<id> = <ipv4>[,HMTP][,NORDAC][,CC<n>]` | keine | ein Repeater, der sich von dieser IP anmeldet, ist `<id>` (1–16777215). `HMTP` ist für einen HR1065 ohne RDAC (HMTP-Sprache auf dem P2P-Port, sofort angemeldet), `NORDAC` lässt den RDAC-Austausch aus, `CC<n>` (0–15, z. B. `CC3`) ist sein Colour Code, der den gelernten schlägt. Groß-/Kleinschreibung der Flags egal. Eine ID oder IP doppelt ist ein Fehler (`Identity123456` und `Identity0123456` sind dieselbe ID), ebenso ein Colour Code außerhalb 0–15 oder `CC` doppelt |
-| `ColourCode` | 1 | der Colour Code dessen, was an einen Repeater geht, solange er nicht gesendet hat und keiner für ihn konfiguriert ist, 0–15 |
+| `ColourCode` | 1 | der Colour Code dessen, was an einen Repeater geht, bis von ihm ein Feld ohne Bitfehler angekommen ist und solange keiner für ihn konfiguriert ist, 0–15; alles andere ist ein Fehler |
 | `AllowedIds`, `AllowedIps`, `KeepaliveTimeout`, `TalkerAlias`, `DynamicTimeout`, `FallbackDmrId`, `TG<n>`, `TGs`, `Repeater<id>`, `BlockProtocols`, `Debug` | wie `[IPSC]` | wie in `[IPSC]`; `Debug` protokolliert, was der Master verwirft, und die RDAC-Identitäten |
 
 Eine `Repeater<id>`-Zeile doppelt für eine ID ist in beiden Abschnitten ein
@@ -340,7 +346,7 @@ Hytera (`hytera/`, aus RYSEN `hytera_const.py`, `hytera_master.py`, `hytera_prox
 - Gesprächsgrenze eingehend: ein Sprung der Leitungs-Sequenz um mehr als `INBOUND_SEQ_GAP` (50) Pakete in eine der Richtungen beendet den Ruf auf diesem Slot (RYSEN vergleicht nur auf Gleichheit). Ein Header nach Sprache desselben Rufs oder nach einer solchen Lücke öffnet einen neuen Stream.
 - Late Entry: ein Sprach-Burst ohne den offenen Stream seines Rufs öffnet einen neuen Stream (RYSEN verwirft ihn). Ausgehend gibt es keinen Late Join (urfd hat kein solches Signal): ein Stream ohne seinen Header nimmt den Weg ohne Header.
 - Ausgabe-Lücke: RYSEN beendet nie einen ausgehenden Ruf, der seinen Terminator verloren hat. Nach 1,6 s ohne DMRD auf dem Slot (urfds Stream-Timeout) tastet ein synthetisierter Terminator den Repeater sofort ab, und der Slot des Pacers beginnt neu.
-- Colour Code: RYSEN liest keinen und sendet Colour Code 1 (urfds Bursts unverändert, `11 11` im Mediafeld an Offset 20). Hier lernt der Master den Colour Code des Repeaters aus den Slot Types seiner Header und Terminatoren und den EMBs seiner Sprach-Bursts B bis F (nur Felder ohne Bitfehler) und schreibt ihn in alles, was er sendet: den Slot Type von Header und Terminator (Golay(20,8) neu codiert), den EMB der Bursts B bis F (QR(16,7), PI und LCSS bleiben), das Feld an Offset 20 (der Colour Code in jedem Nibble, wie die Mitschnitte zeigen: `11 11` beim Colour Code 1 des RD985, `55 55` bei der 5 des HR1065). Die AMBE-Bits bleiben. Bevor er gesendet hat, gilt `ColourCode`; `CC<n>` einer `Identity`-Zeile schlägt den gelernten. Terminatoren behalten das Nullfeld von RYSEN an Offset 20.
+- Colour Code: RYSEN liest keinen und sendet Colour Code 1 (urfds Bursts unverändert, `11 11` im Mediafeld an Offset 20). Hier lernt der Master den Colour Code des Repeaters aus den Slot Types seiner Header und Terminatoren und den EMBs seiner Sprach-Bursts B bis F (nur Felder ohne Bitfehler, die nicht ganz null sind; ein Wechsel braucht zwei aufeinanderfolgende Felder) und schreibt ihn in alles, was er sendet: den Slot Type von Header und Terminator (Golay(20,8) neu codiert), den EMB der Bursts B bis F (QR(16,7), PI und LCSS bleiben; ein nicht korrigierbarer EMB bekommt PI 0 und das LCSS seiner Position), das Feld an Offset 20 (der Colour Code in jedem Nibble, wie die Mitschnitte zeigen: `11 11` beim Colour Code 1 des RD985, `55 55` bei der 5 des HR1065). Die AMBE-Bits bleiben; ein Ruf behält den Colour Code, mit dem er begann. Bis ein Feld ohne Bitfehler angekommen ist, gilt `ColourCode`; `CC<n>` einer `Identity`-Zeile schlägt den gelernten. Terminatoren behalten das Nullfeld von RYSEN an Offset 20.
 - Embedded LC ausgehend: Ein Superframe, dessen Burst B kein Embedded LC trägt (urfd lässt jeden zweiten Superframe so, damit MMDVMHost ihn füllt), bekommt in den Bursts B bis E den Voice LC, mit dem EMB des Colour Codes des Repeaters, damit ein spät einsteigendes Funkgerät den Ruf erfährt. Ein Superframe mit einem Embedded LC von urfd (sein Talker Alias, ein GPS-LC) geht unverändert hinaus. RYSEN gibt den Burst unverändert weiter; seine Homebrew-Quellen tragen den LC von MMDVMHost.
 - Pacer: `mark_active` und das Argument `jitter_depth` von `enqueue` entfallen (RYSEN nutzt sie nur für Daten und Late Join). Es gibt keinen Reactor: `Enqueue` und `Poll` bekommen die Uhrzeit.
 - `Drop` (der Entfernen-Knopf des Admins) und `Reconfigure` (ein Reload: Zulassungslisten, Timeout, Identitäten) haben kein Gegenstück in RYSEN, das seine Konfiguration einmal liest.
