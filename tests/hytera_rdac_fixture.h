@@ -11,7 +11,7 @@
 #include "hytera/HyteraConst.h"
 #include "tests/hex.h"
 
-// Capture of the GB7NR/IPSC2 link, as in RYSEN test_rdac_rssi_poll_matches_ipsc2_and_stamps_the_busy_slot
+// Capture of an IPSC2 link, as in RYSEN test_rdac_rssi_poll_matches_ipsc2_and_stamps_the_busy_slot
 // (test_hytera_inbound.py:939-1015), unchanged. Repeater ID 235287 (0x039717), slot 2 at -71 dBm, later -84 dBm.
 inline const char *RDAC_CAPTURE_RSSI_REQUEST = "7e040000201000060019d91b02d40206006400000001807103";
 inline const char *RDAC_CAPTURE_HRNP_ACK_6   = "7e04001020100006000c61c9";

@@ -7,7 +7,7 @@ hytera_const.py (P2P markers, media layout, slot markers, the RDAC requests), hy
 P2P pings, HMTP), hytera_voice.py (the 72 byte media body, the pair-swapped payload),
 hytera_rdac_meta.py (HRNP checksum, the RSSI poll and reply, the D6 call state event) and its
 tests/ (test_hytera_phase1.py: the captured registration and DMR startup, test_hytera_inbound.py:
-the 13 responses of test_rdac_metadata_is_published_after_full_exchange and the GB7NR RSSI
+the 13 responses of test_rdac_metadata_is_published_after_full_exchange and the IPSC2 RSSI
 capture, tests/fixtures/hytera: the media templates).
 Copyright (C) 2026 Shane Daley, M0VUB <shane@freestar.network>
 
@@ -114,7 +114,7 @@ HRNP_CHECKSUM_OFFSET = 10
 RDAC_RSSI_REQUEST_BODY = bytes.fromhex("02d40206006400000001807103")
 RDAC_RSSI_TS1_OFFSET = 26
 RDAC_RSSI_TS2_OFFSET = 30
-# the RSSI reply and the D6 call state event of the GB7NR/IPSC2 capture (RYSEN
+# the RSSI reply and the D6 call state event of the IPSC2 capture (RYSEN
 # tests/test_hytera_inbound.py test_rdac_rssi_poll_matches_ipsc2_and_stamps_the_busy_slot);
 # capture values: repeater ID 235287 at 18 (reply) and 17 (event), replaced by this repeater's
 RDAC_RSSI_REPLY_CAPTURE = bytes.fromhex("7e040000102000060022b92f02d4820f0000179703000180000048c300008ec24003")
