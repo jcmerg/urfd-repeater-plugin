@@ -700,9 +700,9 @@ def test_dstar_not_on_untranscoded_module():
 def test_lost_terminator_colour_code():
     """A hotspot call whose terminator is lost still ends on the repeater with a terminator (urfd's,
     at its stream timeout; the plugin's own, BptcBuildBurst, when the DMRDs stop without it). Its
-    slot type and the header's carry colour code 1, as every burst urfd builds
-    (DMRMMDVM_REFLECTOR_COLOUR) and as the captured repeater (normal_ts1.hex: header and terminator
-    both CC 1); the simulated repeater checks no colour code, the test does."""
+    slot type and the header's carry colour code 1: the repeater's, learned from what it sent
+    (the captured repeater, normal_ts1.hex: header and terminator both CC 1), or the default of
+    [Hytera] ColourCode; the simulated repeater checks no colour code, the test does."""
     r = rpt()
     cap_cc = {int.from_bytes(p[18:20], "big"): parse_data_burst(payload_to_burst(p[26:60]))[2]
               for p in load_hex("normal_ts1.hex") if p[18:20] in (b"\x11\x11", b"\x22\x22")}
@@ -804,6 +804,63 @@ def test_reload_keeps_sessions():
     assert s is not None and s.meta["src_id"] == SRC_A, res
     assert q.get("ok") and q["coverage"] > 0.9, q
     assert q["pesq"] is not None and q["pesq"] >= loopback_pesq(pcm) - 0.1, q
+
+
+# ---------------------------------------------------------------- colour code
+
+def sent_colour_codes(c):
+    """The colour codes of a call the repeater got: header and terminator slot types, the EMBs of
+    bursts B..F, the media field at offset 20 of every packet but the terminator (which keeps
+    RYSEN's zeros)."""
+    fields = {x.hex() for x in (p[20:22] for p in c.raw) if x != b"\x00\x00"}
+    return {"head": c.head_cc, "term": c.term_cc, "emb": sorted(c.emb_ccs), "field": sorted(fields)}
+
+
+@pytest.mark.needs_ambe
+def test_colour_code_learned():
+    """[Hytera] ColourCode = 2 and the repeater on colour code 3 (the simulator encodes 3 into its
+    capture templates and bursts). Before it has transmitted, a hotspot call reaches it on the
+    configured 2: header and terminator slot types, the EMBs of bursts B..F, the media field at
+    offset 20; the admin lists colour code 2 from "default". After one call of its own the master
+    has learned 3 (logged once), lists it as "learned", and the next hotspot call reaches it on 3."""
+    pcm = fixture(2)
+    frames = encode_pcm(pcm)
+    res = {}
+    assert reload_urfd("[Hytera]\nColourCode = 2\n"), "run_hytera.sh did not reload urfd-a"
+    try:
+        time.sleep(1.0)
+        r = restart(cc=3)
+        log0 = len(urfd_log().splitlines())
+        row_before = rows().get(RPT)
+        with hotspot(HOTSPOT, "A") as hs:
+            r.clear()
+            hs.send_pcm(pcm)
+            before = r.calls_received(timeout=10, quiet=1.5)
+            time.sleep(HOLD)
+            r.send_call(SRC_A, 9001, 1, frames)
+            time.sleep(HOLD)
+            row_after = rows().get(RPT)
+            r.clear()
+            hs.send_pcm(pcm)
+            after = r.calls_received(timeout=10, quiet=1.5)
+        learned = [l for l in urfd_log().splitlines()[log0:] if f"repeater {RPT} is on colour code" in l]
+        mine_before = [c for c in before if c.src == HOTSPOT and c.frames]
+        mine_after = [c for c in after if c.src == HOTSPOT and c.frames]
+        res = {"row_before": row_before, "row_after": row_after, "log": learned,
+               "before": [call_summary(c) | {"cc": sent_colour_codes(c)} for c in before],
+               "after": [call_summary(c) | {"cc": sent_colour_codes(c)} for c in after]}
+        save("colour_code_learned", res)
+    finally:
+        reload_urfd("[Hytera]\nColourCode = -\n")
+        time.sleep(1.0)
+        restart()
+    assert row_before and row_before["colour_code"] == 2 and row_before["colour_code_source"] == "default", res
+    assert mine_before and mine_before[0].header and mine_before[0].term, res
+    assert sent_colour_codes(mine_before[0]) == {"head": 2, "term": 2, "emb": [2], "field": ["2222"]}, res
+    assert row_after and row_after["colour_code"] == 3 and row_after["colour_code_source"] == "learned", res
+    assert len(learned) == 1 and "colour code 3" in learned[0], res
+    assert mine_after and mine_after[0].header and mine_after[0].term, res
+    assert sent_colour_codes(mine_after[0]) == {"head": 3, "term": 3, "emb": [3], "field": ["3333"]}, res
 
 
 # ---------------------------------------------------------------- HMTP (last: it changes the identities)

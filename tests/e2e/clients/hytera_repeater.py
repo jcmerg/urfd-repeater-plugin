@@ -74,6 +74,7 @@ MEDIA_PACKET_TYPE_OFFSET = 8
 MEDIA_ROUTING_TS_OFFSET = 12
 MEDIA_TIMESLOT_OFFSET = 16
 MEDIA_SLOT_TYPE_OFFSET = 18
+MEDIA_COLOR_CODE_OFFSET = 20     # the colour code in each nibble (1111 on colour code 1, 5555 on 5)
 MEDIA_PAYLOAD_OFFSET = 26
 MEDIA_PAYLOAD_LEN = 34
 MEDIA_CALL_TYPE_OFFSET = 62
@@ -228,6 +229,31 @@ def burst_to_payload(burst33):
     return bytes(burst33[i ^ 1] for i in range(32)) + b"\x00" + burst33[32:33]
 
 
+def recolour_media(p, cc):
+    """A 72 byte media body on colour code cc: the field at offset 20 (unless zero), the slot type of a
+    header or terminator, the EMB of a voice burst B..F, encoded again; the AMBE stays."""
+    dmr = _dmr()
+    b = bytearray(p)
+    if b[MEDIA_COLOR_CODE_OFFSET:MEDIA_COLOR_CODE_OFFSET + 2] != b"\x00\x00":
+        b[MEDIA_COLOR_CODE_OFFSET:MEDIA_COLOR_CODE_OFFSET + 2] = bytes([cc << 4 | cc]) * 2
+    slot = int.from_bytes(b[MEDIA_SLOT_TYPE_OFFSET:MEDIA_SLOT_TYPE_OFFSET + 2], "big")
+    bits = dmr.to_bits(payload_to_burst(b[MEDIA_PAYLOAD_OFFSET:MEDIA_PAYLOAD_OFFSET + MEDIA_PAYLOAD_LEN]))
+    if slot in (SLOT_VOICE_LC_HEADER, SLOT_VOICE_LC_TERMINATOR):
+        _, dt, _ = dmr.golay2087_decode(bits[98:108] + bits[156:166])
+        st = dmr.golay2087_bits(cc, dt)
+        bits[98:108], bits[156:166] = st[:10], st[10:]
+    elif slot in SLOT_VOICE[1:]:
+        _, pi, lcss, _ = dmr.emb_decode(bits[108:116] + bits[148:156])
+        emb = dmr.emb_bits(cc, pi, lcss)
+        bits[108:116], bits[148:156] = emb[:8], emb[8:]
+    else:
+        return bytes(b)
+    quality = b[MEDIA_PAYLOAD_OFFSET + 32]
+    b[MEDIA_PAYLOAD_OFFSET:MEDIA_PAYLOAD_OFFSET + MEDIA_PAYLOAD_LEN] = (
+        burst_to_payload(dmr.from_bits(bits))[:32] + bytes([quality]) + dmr.from_bits(bits)[32:33])
+    return bytes(b)
+
+
 def media_ids(p):
     dst = int.from_bytes(p[MEDIA_DESTINATION_OFFSET:MEDIA_DESTINATION_OFFSET + 4], "little") >> 8
     src = int.from_bytes(p[MEDIA_SOURCE_OFFSET:MEDIA_SOURCE_OFFSET + 4], "little") >> 8
@@ -254,6 +280,8 @@ class Call:
     head_cc: int = None
     term_lc: dict = field(default_factory=dict)
     term_cc: int = None
+    emb_ccs: set = field(default_factory=set)        # colour codes of the EMBs of bursts B..F
+    field_ccs: set = field(default_factory=set)      # the field at offset 20 of each packet, as hex
     t_head: float = None
     t_term: float = None
     frames: list = field(default_factory=list)       # 72 bit AMBE frames, 3 per burst
@@ -278,8 +306,9 @@ class HyteraRepeater:
     """
 
     def __init__(self, master_ip, p2p_port=DEFAULT_P2P_PORT, repeater_id=123456, callsign="Q0APA",
-                 hmtp=False, rdac=True, decode=True, log=None):
+                 hmtp=False, rdac=True, decode=True, log=None, cc=1):
         self.master_ip = master_ip
+        self.cc = cc                         # the colour code of what this repeater transmits
         self.p2p_port = p2p_port
         self.repeater_id = repeater_id
         self.callsign = callsign
@@ -526,6 +555,7 @@ class HyteraRepeater:
             c.slots.append(slot)
             c.lengths.append(length)
             c.raw.append(bytes(p))
+            c.field_ccs.add(bytes(p[MEDIA_COLOR_CODE_OFFSET:MEDIA_COLOR_CODE_OFFSET + 2]).hex())
             c.t_end = now
             burst = payload_to_burst(p[MEDIA_PAYLOAD_OFFSET:MEDIA_PAYLOAD_OFFSET + MEDIA_PAYLOAD_LEN])
             if slot == SLOT_VOICE_LC_HEADER:
@@ -564,7 +594,8 @@ class HyteraRepeater:
         if n == 0:
             st[2] += 1
             return
-        _, _, lcss, _ = dmr.emb_decode(mid[:8] + mid[40:])
+        emb_cc, _, lcss, _ = dmr.emb_decode(mid[:8] + mid[40:])
+        c.emb_ccs.add(emb_cc)
         lc = st[0].push(lcss, mid[8:40]) if 1 <= n <= 4 else None
         if lc is None:
             return
@@ -613,8 +644,10 @@ class HyteraRepeater:
 
     def _template(self, slot):
         if self.templates is None:
-            # one capture line per slot marker: 1111, 7777 .. CCCC, 2222
-            self.templates = {int.from_bytes(p[18:20], "big"): p for p in load_hex("normal_ts1.hex")}
+            # one capture line per slot marker: 1111, 7777 .. CCCC, 2222; the capture is on colour code 1,
+            # another colour code is encoded into it
+            self.templates = {int.from_bytes(p[18:20], "big"): p if self.cc == 1 else recolour_media(p, self.cc)
+                              for p in load_hex("normal_ts1.hex")}
         return self.templates[slot]
 
     def media(self, slot, ts, src, dst, burst33, private=False):
@@ -633,12 +666,14 @@ class HyteraRepeater:
 
     def build_call(self, src, tg, ts, ambe72_frames, private=False, alias=None, gps_lc=None, term=True):
         """The media of a call: voice LC header, bursts A..F, terminator. The bursts are the
-        suite's (clients.dmr), with the base station syncs and colour code 1 of the capture."""
+        suite's (clients.dmr), with the base station syncs of the capture and this repeater's colour
+        code (that of the capture, 1, by default)."""
         dmr = _dmr()
         lc = dmr.voice_lc(src, tg, private)
         pkts = [("head", self.media(SLOT_VOICE_LC_HEADER, ts, src, tg, dmr.data_burst(
-            dmr.full_lc(lc, dmr.VOICE_LC_HEADER_CRC_MASK), 1, dmr.DT_VOICE_LC_HEADER, dmr.SYNC_BS_DATA), private))]
-        vtx = dmr.VoiceTx(lc, cc=1, talker_alias=alias, duplex=True, extra_lcs=[gps_lc] if gps_lc else ())
+            dmr.full_lc(lc, dmr.VOICE_LC_HEADER_CRC_MASK), self.cc, dmr.DT_VOICE_LC_HEADER, dmr.SYNC_BS_DATA),
+            private))]
+        vtx = dmr.VoiceTx(lc, cc=self.cc, talker_alias=alias, duplex=True, extra_lcs=[gps_lc] if gps_lc else ())
         frames = list(ambe72_frames)
         frames += [frames[-1]] * ((-len(frames)) % 3) if frames else []
         for i in range(0, len(frames), 3):
@@ -647,7 +682,7 @@ class HyteraRepeater:
             pkts.append(("voice", self.media(SLOT_VOICE[n], ts, src, tg, burst, private)))
         if term:
             pkts.append(("term", self.media(SLOT_VOICE_LC_TERMINATOR, ts, src, tg, dmr.data_burst(
-                dmr.full_lc(lc, dmr.TERMINATOR_WITH_LC_CRC_MASK), 1, dmr.DT_TERMINATOR_WITH_LC, dmr.SYNC_BS_DATA),
+                dmr.full_lc(lc, dmr.TERMINATOR_WITH_LC_CRC_MASK), self.cc, dmr.DT_TERMINATOR_WITH_LC, dmr.SYNC_BS_DATA),
                 private)))
         return pkts
 
