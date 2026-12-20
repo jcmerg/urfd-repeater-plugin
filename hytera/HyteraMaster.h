@@ -33,7 +33,12 @@ struct SHyteraIdentity
     uint32_t id = 0;
     bool hmtp = false;   // media on the P2P socket (HR106x), no RDAC
     bool rdac = true;    // run the RDAC identity exchange (metadata, RSSI)
+    std::optional<uint8_t> colourCode;   // CC<n>: the repeater's DMR colour code, over a learned one
 };
+
+// where a session's colour code comes from: [Hytera] ColourCode, learned from the repeater, its Identity's CC<n>
+enum class EHyteraColourSource { DEFAULT, LEARNED, CONFIGURED };
+const char *ColourSourceText(EHyteraColourSource s);   // "default", "learned", "configured"
 
 struct SHyteraMasterConfig
 {
@@ -42,6 +47,7 @@ struct SHyteraMasterConfig
     std::set<uint32_t> allowedIds, allowedIps;             // empty: all; IPs in host order
     std::map<uint32_t /*ip*/, SHyteraIdentity> identities;
     unsigned keepaliveTimeout = 60;
+    uint8_t colourCode = 1;                                // [Hytera] ColourCode: before one is learned
 };
 
 struct SHyteraSession
@@ -61,6 +67,12 @@ struct SHyteraSession
     std::unique_ptr<CHyteraVoice> voice;
     std::unique_ptr<CHyteraPacer> pacer;
     std::array<Clock, 3> lastOutbound{};      // by ts
+    // deviation from hytera_master.py: the DMR colour code of what goes to the repeater (RYSEN sends colour code 1),
+    // and the one its media carries, learned from FEC-clean slot types and EMBs; reset with the session
+    uint8_t colourCode = 1;
+    EHyteraColourSource colourSource = EHyteraColourSource::DEFAULT;
+    std::optional<uint8_t> learnedColourCode;
+    std::optional<uint8_t> mismatchLogged;   // the learned colour code last logged against a configured one
 };
 
 class CHyteraMasterEvents
@@ -77,6 +89,7 @@ public:
     virtual void Removed(uint32_t peerId, const char *why) = 0;
     virtual void DmrdIn(const SHyteraSession &s, const SDmrd &d) = 0;
     virtual void Debug(const std::string &) {}
+    virtual void Info(const std::string &) {}   // always logged: a learned colour code
 };
 
 class CHyteraMaster
@@ -107,6 +120,10 @@ private:
     void OnMedia(SHyteraSession &s, const uint8_t *p, size_t n, const SAddr &from, bool hmtp, Clock now);
     void MediaDropped(CHyteraVoice::EDrop why, const uint8_t *p, size_t n, const SAddr &from);
     void OutboundDropped(uint32_t peerId, const char *why);   // a Debug line when the reason changes
+    // the colour code of a media packet of the session, if it carries one cleanly; Info on a change
+    void LearnColourCode(SHyteraSession &s, const uint8_t *p, size_t n);
+    // the session's colour code from its Identity's CC<n>, the learned one or [Hytera] ColourCode, to its voice
+    void ApplyColourCode(SHyteraSession &s);
     bool BindId(SHyteraSession &s, uint32_t id, Clock now);   // false: the session ended
     SHyteraSession *NewSession(uint32_t ip, unsigned pair, Clock now);
     void ResetSession(SHyteraSession &s, Clock now);

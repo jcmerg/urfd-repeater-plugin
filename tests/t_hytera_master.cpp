@@ -17,7 +17,10 @@
 #include <string>
 #include <vector>
 
+#include "core/Bptc.h"
+#include "core/ColourCode.h"
 #include "core/Dmrd.h"
+#include "hytera/HyteraVoice.h"
 #include "hytera/HyteraConst.h"
 #include "hytera/HyteraMaster.h"
 #include "hytera/HyteraRdac.h"
@@ -49,7 +52,7 @@ struct CFake : CHyteraMasterEvents
     std::vector<SSent> sent;
     std::vector<SReg> regs;
     std::vector<SRemoved> removed;
-    std::vector<std::string> debug;
+    std::vector<std::string> debug, info;
     std::vector<SIn> in;
     Clock now = 0;   // the time of the call into the master, for the send times
     void Send(EHyteraSocket s, unsigned pair, const SAddr &to, const Bytes &p) override
@@ -63,6 +66,7 @@ struct CFake : CHyteraMasterEvents
     void Removed(uint32_t id, const char *why) override { removed.push_back({id, why}); }
     void DmrdIn(const SHyteraSession &s, const SDmrd &d) override { in.push_back({s.peerId, d}); }
     void Debug(const std::string &s) override { debug.push_back(s); }
+    void Info(const std::string &s) override { info.push_back(s); }
 };
 
 SHyteraMasterConfig Cfg()
@@ -370,7 +374,7 @@ TEST(configured_identity_mismatch_refused)
 {
     CFake ev;
     SHyteraMasterConfig c = Cfg();
-    c.identities[IP_C] = SHyteraIdentity{RPT_B, false, true};
+    c.identities[IP_C] = SHyteraIdentity{RPT_B, false, true, {}};
     CHyteraMaster m(c, ev);
     Reg(m, {IP_C, 62004});
     if (const SHyteraSession *s = Sess(m, IP_C))
@@ -403,7 +407,7 @@ TEST(configured_hmtp_uses_and_refreshes_registration_endpoint)
 {
     CFake ev;
     SHyteraMasterConfig c = Cfg();
-    c.identities[IP_C] = SHyteraIdentity{RPT_B, true, true};
+    c.identities[IP_C] = SHyteraIdentity{RPT_B, true, true, {}};
     CHyteraMaster m(c, ev);
     Reg(m, {IP_C, 50000}, 0);
     CHECK_EQ(ev.regs.size(), size_t(1));
@@ -488,7 +492,7 @@ TEST(configured_reregistration_announces_new)
 {
     CFake ev;
     SHyteraMasterConfig c = Cfg();
-    c.identities[IP_C] = SHyteraIdentity{RPT_B, true, true};
+    c.identities[IP_C] = SHyteraIdentity{RPT_B, true, true, {}};
     CHyteraMaster m(c, ev);
     Reg(m, {IP_C, 50000}, 0);
     Reg(m, {IP_C, 51000}, 30);   // no negotiation before it: a reset
@@ -529,7 +533,7 @@ TEST(configured_rdac_identity_after_wait_reannounces)
 {
     CFake ev;
     SHyteraMasterConfig c = Cfg();
-    c.identities[IP_C] = SHyteraIdentity{RPT_B, false, true};
+    c.identities[IP_C] = SHyteraIdentity{RPT_B, false, true, {}};
     CHyteraMaster m(c, ev);
     Reg(m, {IP_C, 62004}, 0);
     m.Maintenance(10.0);
@@ -568,7 +572,7 @@ TEST(configured_rdac_stall_restarts)
 {
     CFake ev;
     SHyteraMasterConfig c = Cfg();
-    c.identities[IP_C] = SHyteraIdentity{RPT_B, false, true};
+    c.identities[IP_C] = SHyteraIdentity{RPT_B, false, true, {}};
     CHyteraMaster m(c, ev);
     Reg(m, {IP_C, 62004}, 0);
     ev.sent.clear();
@@ -734,7 +738,7 @@ TEST(drop_and_reconfigure)
     RunRdac(m, IP_A, 0, 2);
     Reg(m, {IP_B, 62004}, 2);
     c = Cfg();
-    c.identities[IP_A] = SHyteraIdentity{RPT_A, false, true};
+    c.identities[IP_A] = SHyteraIdentity{RPT_A, false, true, {}};
     m.Reconfigure(c);
     CHECK(!Sess(m, IP_A));
     CHECK(Sess(m, IP_B) != nullptr);
@@ -756,7 +760,7 @@ const SAddr P2P_C{IP_C, 50000}, DMR_C{IP_C, 50001}, RDAC_C{IP_C, 50002};
 SHyteraMasterConfig MediaCfg(uint32_t id = RPT_A, bool hmtp = false, bool rdac = false)
 {
     SHyteraMasterConfig c = Cfg();
-    c.identities[IP_C] = SHyteraIdentity{id, hmtp, rdac};
+    c.identities[IP_C] = SHyteraIdentity{id, hmtp, rdac, {}};
     return c;
 }
 
@@ -1398,7 +1402,7 @@ TEST(senddmrd_reaches_only_that_repeater)
 {
     CFake ev;
     SHyteraMasterConfig c = MediaCfg();
-    c.identities[IP_A] = SHyteraIdentity{RPT_B, false, false};
+    c.identities[IP_A] = SHyteraIdentity{RPT_B, false, false, {}};
     CHyteraMaster m(c, ev);
     Setup(m, ev);   // IP_C, pair 0
     const SAddr dmrA{IP_A, 50003};
@@ -1423,4 +1427,175 @@ TEST(senddmrd_reaches_only_that_repeater)
     }
     CHECK_EQ(size_t(std::count_if(ev.sent.begin(), ev.sent.end(), [&](const SSent &x) { return x.to == DMR_C; })),
              size_t(2));
+}
+
+// ---- colour code ----
+
+namespace
+{
+// a captured media packet on another colour code: its slot type (header, terminator) or EMB (B..F) encoded again
+Bytes Recoloured(const char *hex, uint8_t cc, uint8_t seq)
+{
+    Bytes p = WithSeq(hex, seq);
+    auto burst = *HyteraPayloadToDmrd(p.data() + MEDIA_PAYLOAD_OFFSET, MEDIA_PAYLOAD_LEN);
+    const uint16_t slot = SlotType(p);
+    if (slot == SLOT_VOICE_LC_HEADER || slot == SLOT_VOICE_LC_TERMINATOR)
+        SetBurstSlotType(burst.data(), cc, slot == SLOT_VOICE_LC_HEADER ? 1 : 2);
+    else
+        RecolourVoiceBurst(burst.data(), cc);
+    const auto wire = *DmrdPayloadToHytera(burst.data(), burst.size(), p[MEDIA_PAYLOAD_OFFSET + 32]);
+    std::copy(wire.begin(), wire.end(), p.begin() + MEDIA_PAYLOAD_OFFSET);
+    p[MEDIA_COLOR_CODE_OFFSET] = p[MEDIA_COLOR_CODE_OFFSET + 1] = uint8_t(cc << 4 | cc);
+    return p;
+}
+
+// the colour code of the last header sent to the repeater, 99 for none
+uint8_t SentHeaderColourCode(const CFake &ev)
+{
+    for (auto it = ev.sent.rbegin(); it != ev.sent.rend(); ++it)
+        if (SlotType(it->pkt) == SLOT_VOICE_LC_HEADER)
+        {
+            const auto b = *HyteraPayloadToDmrd(it->pkt.data() + MEDIA_PAYLOAD_OFFSET, MEDIA_PAYLOAD_LEN);
+            return SlotTypeColourCode(b.data(), 1).value_or(98);
+        }
+    return 99;
+}
+
+SDmrd ValidHeader(uint32_t stream)
+{
+    SDmrd d = Dmrd(0x21, stream);
+    d.payload = BptcBuildBurst({0x00, 0x00, 0x00, 0x00, 0x23, 0x29, 0x12, 0xD6, 0x87}, 1);
+    return d;
+}
+}   // namespace
+
+TEST(colour_code_default_until_learned)
+{
+    CFake ev;
+    SHyteraMasterConfig c = MediaCfg();
+    c.colourCode = 2;
+    CHyteraMaster m(c, ev);
+    Setup(m, ev);
+    const SHyteraSession *s = Sess(m, IP_C);
+    CHECK(s && s->announced);
+    if (!s)
+        return;
+    CHECK_EQ(s->colourCode, 2);
+    CHECK(s->colourSource == EHyteraColourSource::DEFAULT);
+    CHECK_EQ(std::string(ColourSourceText(s->colourSource)), std::string("default"));
+    Out(m, ev, RPT_A, ValidHeader(0x01), 0);
+    CHECK_EQ(SentHeaderColourCode(ev), 2);
+    CHECK_EQ(ev.sent.back().pkt[MEDIA_COLOR_CODE_OFFSET], 0x22);
+
+    // the RD985 capture is on colour code 1: learned from its header, logged once
+    Media(m, ev, FromHex(TS1_HEADER));
+    CHECK_EQ(s->colourCode, 1);
+    CHECK(s->colourSource == EHyteraColourSource::LEARNED);
+    CHECK_EQ(std::string(ColourSourceText(s->colourSource)), std::string("learned"));
+    CHECK_EQ(ev.info.size(), size_t(1));
+    CHECK_EQ(Containing(ev.info, "colour code 1"), size_t(1));
+    Media(m, ev, FromHex(TS1_D));
+    Media(m, ev, FromHex(TS1_TERM));
+    CHECK_EQ(ev.info.size(), size_t(1));
+    Out(m, ev, RPT_A, ValidHeader(0x02), 1);
+    CHECK_EQ(SentHeaderColourCode(ev), 1);
+
+    // a change, from the EMB of a voice burst: logged once more
+    Media(m, ev, Recoloured(TS1_D, 6, 0x40));
+    CHECK_EQ(s->colourCode, 6);
+    Media(m, ev, Recoloured(TS1_E, 6, 0x41));
+    CHECK_EQ(ev.info.size(), size_t(2));
+    CHECK_EQ(Containing(ev.info, "colour code 6"), size_t(1));
+    Out(m, ev, RPT_A, ValidHeader(0x03), 3);
+    CHECK_EQ(SentHeaderColourCode(ev), 6);
+
+    // from a terminator, too; a damaged field teaches nothing
+    Media(m, ev, Recoloured(TS1_HEADER, 9, 0x50));
+    Bytes bad = Recoloured(TS1_TERM, 4, 0x51);
+    bad[MEDIA_PAYLOAD_OFFSET + (12 ^ 1)] ^= 0x01;
+    Media(m, ev, bad);
+    CHECK_EQ(s->colourCode, 9);
+    Media(m, ev, Recoloured(TS1_TERM, 4, 0x52));
+    CHECK_EQ(s->colourCode, 4);
+    // burst A has no colour code: nothing changes
+    Media(m, ev, WithSeq(TS1_C, 0x53));
+    CHECK_EQ(s->colourCode, 4);
+}
+
+TEST(colour_code_configured_wins_mismatch_logged_once)
+{
+    CFake ev;
+    SHyteraMasterConfig c = MediaCfg();
+    c.colourCode = 2;
+    c.identities[IP_C].colourCode = 3;
+    CHyteraMaster m(c, ev);
+    Setup(m, ev);
+    const SHyteraSession *s = Sess(m, IP_C);
+    CHECK(s != nullptr);
+    if (!s)
+        return;
+    CHECK_EQ(s->colourCode, 3);
+    CHECK(s->colourSource == EHyteraColourSource::CONFIGURED);
+    CHECK_EQ(std::string(ColourSourceText(s->colourSource)), std::string("configured"));
+    Media(m, ev, FromHex(TS1_HEADER));   // colour code 1
+    Media(m, ev, FromHex(TS1_D));
+    Media(m, ev, FromHex(TS1_TERM));
+    CHECK_EQ(s->colourCode, 3);
+    CHECK(s->colourSource == EHyteraColourSource::CONFIGURED);
+    CHECK_EQ(ev.info.size(), size_t(1));
+    CHECK_EQ(Containing(ev.info, "colour code 1"), size_t(1));
+    CHECK_EQ(Containing(ev.info, "configured 3"), size_t(1));
+    Out(m, ev, RPT_A, ValidHeader(0x01), 0);
+    CHECK_EQ(SentHeaderColourCode(ev), 3);
+    // the same colour code as configured: no line
+    Media(m, ev, Recoloured(TS1_HEADER, 3, 0x60));
+    CHECK_EQ(ev.info.size(), size_t(1));
+}
+
+TEST(colour_code_follows_reconfigure_and_resets_with_the_session)
+{
+    CFake ev;
+    SHyteraMasterConfig c = MediaCfg();
+    CHyteraMaster m(c, ev);
+    Setup(m, ev);
+    const SHyteraSession *s = Sess(m, IP_C);
+    CHECK(s != nullptr);
+    if (!s)
+        return;
+    CHECK_EQ(s->colourCode, 1);
+    CHECK(s->colourSource == EHyteraColourSource::DEFAULT);
+
+    // another default; then an override for this repeater: the session stays
+    c.colourCode = 7;
+    m.Reconfigure(c);
+    s = Sess(m, IP_C);
+    CHECK(s != nullptr);
+    if (!s)
+        return;
+    CHECK_EQ(s->colourCode, 7);
+    c.identities[IP_C].colourCode = 12;
+    m.Reconfigure(c);
+    s = Sess(m, IP_C);
+    CHECK(s != nullptr);
+    if (!s)
+        return;
+    CHECK(ev.removed.empty());
+    CHECK_EQ(s->colourCode, 12);
+    CHECK(s->colourSource == EHyteraColourSource::CONFIGURED);
+
+    // the override gone: the learned value
+    Media(m, ev, Recoloured(TS1_HEADER, 5, 0x10));
+    c.identities[IP_C].colourCode.reset();
+    m.Reconfigure(c);
+    CHECK_EQ(s->colourCode, 5);
+    CHECK(s->colourSource == EHyteraColourSource::LEARNED);
+
+    // a new registration of the repeater is a new session: back to the default until it transmits
+    Reg(m, P2P_C, 2);
+    s = Sess(m, IP_C);
+    CHECK(s != nullptr);
+    if (!s)
+        return;
+    CHECK_EQ(s->colourCode, 7);
+    CHECK(s->colourSource == EHyteraColourSource::DEFAULT);
 }

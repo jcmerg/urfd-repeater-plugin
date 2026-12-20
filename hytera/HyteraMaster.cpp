@@ -20,6 +20,7 @@ std::optional<SHyteraIdentity> IdentityOf(const SHyteraMasterConfig &c, uint32_t
     return it->second;
 }
 
+// the colour code is not part of it: a session takes a changed CC<n> without a new registration
 bool SameIdentity(const std::optional<SHyteraIdentity> &a, const std::optional<SHyteraIdentity> &b)
 {
     if (!a || !b)
@@ -30,6 +31,8 @@ bool SameIdentity(const std::optional<SHyteraIdentity> &a, const std::optional<S
 // hytera_master.py hytera_send_system: `(wire_packet[8] & 0x3f) == 0x02` marks a call start
 constexpr uint8_t PACKET_TYPE_MASK = 0x3f;
 constexpr uint8_t PACKET_CALL_START = 0x02;
+
+std::string CcText(uint8_t cc) { return std::to_string(unsigned(cc)); }
 
 std::string Hex(const uint8_t *p, size_t n)
 {
@@ -67,6 +70,16 @@ uint16_t WireSlotType(const Bytes &media72)
                : uint16_t(media72[MEDIA_SLOT_TYPE_OFFSET] << 8 | media72[MEDIA_SLOT_TYPE_OFFSET + 1]);
 }
 }   // namespace
+
+const char *ColourSourceText(EHyteraColourSource s)
+{
+    switch (s)
+    {
+    case EHyteraColourSource::LEARNED:    return "learned";
+    case EHyteraColourSource::CONFIGURED: return "configured";
+    default:                              return "default";
+    }
+}
 
 CHyteraMaster::CHyteraMaster(const SHyteraMasterConfig &cfg, CHyteraMasterEvents &ev) : m_Cfg(cfg), m_Ev(ev) {}
 
@@ -284,6 +297,7 @@ SHyteraSession *CHyteraMaster::NewSession(uint32_t ip, unsigned pair, Clock now)
     s->hmtpMode = identity && identity->hmtp;
     s->rdacOn = !identity || (identity->rdac && !identity->hmtp);
     s->voice.reset(new CHyteraVoice());
+    ApplyColourCode(*s);
     SHyteraSession *raw = s.get();
     s->pacer.reset(new CHyteraPacer([this, raw](const Bytes &media72) { SendMedia(*raw, media72); }));
     m_Sessions.emplace(ip, std::move(s));
@@ -302,6 +316,9 @@ void CHyteraMaster::ResetSession(SHyteraSession &s, Clock now)
     s.hmtp.reset();
     s.hmtpLearned = false;
     s.lastOutbound = {};
+    s.learnedColourCode.reset();
+    s.mismatchLogged.reset();
+    ApplyColourCode(s);
     s.announced = false;
     s.announcedId = 0;   // the host was told the client is gone: the next announcement is a new one
     s.since = now;
@@ -467,6 +484,7 @@ void CHyteraMaster::OnMedia(SHyteraSession &s, const uint8_t *p, size_t n, const
             m_Ev.Debug("media from " + AddrText(from) + " dropped: repeater ID not known yet");
         return;
     }
+    LearnColourCode(s, p, n);
     auto t = s.voice->Translate(p, n);
     if (!t.dmrd)
     {
@@ -492,6 +510,50 @@ void CHyteraMaster::OnMedia(SHyteraSession &s, const uint8_t *p, size_t n, const
     // deviation from hytera_master.py _dispatch_hytera_dmrd: no ACL checks; urfd's gatekeeper and BlockProtocols
     // decide. A private call goes on to the host as with IPSC: the core keeps it for Dial-a-TG control
     m_Ev.DmrdIn(s, d);
+}
+
+// deviation from hytera_master.py: RYSEN reads no colour code and sends colour code 1
+void CHyteraMaster::LearnColourCode(SHyteraSession &s, const uint8_t *p, size_t n)
+{
+    const auto cc = InboundColourCode(p, n);
+    if (!cc || s.learnedColourCode == cc)
+        return;
+    s.learnedColourCode = cc;
+    ApplyColourCode(s);
+    const std::string rpt = "repeater " + std::to_string(s.peerId);
+    if (s.colourSource == EHyteraColourSource::CONFIGURED)
+    {
+        if (*cc != s.colourCode && s.mismatchLogged != cc)
+        {
+            s.mismatchLogged = cc;
+            m_Ev.Info(rpt + " transmits on colour code " + CcText(*cc) + ", configured " + CcText(s.colourCode) +
+                      " kept");
+        }
+    }
+    else
+        m_Ev.Info(rpt + " is on colour code " + CcText(*cc) + " (learned)");
+}
+
+void CHyteraMaster::ApplyColourCode(SHyteraSession &s)
+{
+    const auto identity = IdentityOf(m_Cfg, s.ip);
+    if (identity && identity->colourCode)
+    {
+        s.colourCode = *identity->colourCode;
+        s.colourSource = EHyteraColourSource::CONFIGURED;
+    }
+    else if (s.learnedColourCode)
+    {
+        s.colourCode = *s.learnedColourCode;
+        s.colourSource = EHyteraColourSource::LEARNED;
+    }
+    else
+    {
+        s.colourCode = m_Cfg.colourCode;
+        s.colourSource = EHyteraColourSource::DEFAULT;
+    }
+    if (s.voice)
+        s.voice->SetColourCode(s.colourCode);
 }
 
 void CHyteraMaster::MediaDropped(CHyteraVoice::EDrop why, const uint8_t *p, size_t n, const SAddr &from)
@@ -687,6 +749,9 @@ void CHyteraMaster::Reconfigure(const SHyteraMasterConfig &cfg)
     }
     for (const auto &e : ends)
         End(e.first, e.second);
+    // [Hytera] ColourCode or an Identity's CC<n> may have changed
+    for (auto &kv : m_Sessions)
+        ApplyColourCode(*kv.second);
 }
 
 RPT_NS_END

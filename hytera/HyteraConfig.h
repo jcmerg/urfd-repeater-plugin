@@ -16,8 +16,9 @@ RPT_NS_BEGIN
 // deviation from RYSEN's [HYTERA] stanzas: HYTERA_REPEATER_ID, HMTP_MODE and RDAC_DISCOVERY of a direct stanza
 // become one Identity<id> line per repeater IP on the shared master
 //
-// "<ipv4>[,HMTP][,NORDAC]": the address in host order and the flags, case-insensitive, blanks allowed.
-// HMTP implies no RDAC. False on a bad address or an unknown flag, which goes to bad
+// "<ipv4>[,HMTP][,NORDAC][,CC<n>]": the address in host order and the flags, case-insensitive, blanks allowed.
+// HMTP implies no RDAC. CC<n> is the repeater's colour code, 0 to 15, at most once. False on a bad address or an
+// unknown or bad flag, which goes to bad
 bool ParseIdentity(const std::string &value, SHyteraIdentity &out, uint32_t &ip, std::string &bad);
 
 // one line Identity<idText> = value into byIp (by IP). False, with the error text, on an ID that is not 1 to
@@ -26,7 +27,7 @@ bool ParseIdentity(const std::string &value, SHyteraIdentity &out, uint32_t &ip,
 bool AddIdentity(std::map<uint32_t, SHyteraIdentity> &byIp, const std::string &idText, const std::string &value,
                  std::string &error);
 
-// the identities as one configuration value ("<id>=<ipv4>[,HMTP][,NORDAC];..."), and back
+// the identities as one configuration value ("<id>=<ipv4>[,HMTP][,NORDAC][,CC<n>];..."), and back
 std::string IdentitiesText(const std::map<uint32_t, SHyteraIdentity> &byIp);
 bool ParseIdentitiesText(const std::string &text, std::map<uint32_t, SHyteraIdentity> &byIp);
 

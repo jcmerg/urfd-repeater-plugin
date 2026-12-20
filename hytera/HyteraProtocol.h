@@ -36,6 +36,7 @@ namespace HyteraKeys
 	const std::string allowedids    = "hyteraAllowedIds";
 	const std::string allowedips    = "hyteraAllowedIps";
 	const std::string katimeout     = "hyteraKeepaliveTimeout";
+	const std::string colourcode    = "hyteraColourCode";     // before a repeater's own is learned
 	const std::string talkeralias   = "hyteraTalkerAlias";    // read by CRepeaterDmrProtocol
 	const std::string dyntimeout    = "hyteraDynamicTimeout"; // read by CRepeaterDmrProtocol
 	const std::string fallbackid    = "hyteraFallbackDmrId";  // read by CRepeaterDmrProtocol
@@ -57,6 +58,8 @@ struct SHyteraRepeaterInfo
 	std::string txMhz, rxMhz;	// "438.500", empty when unknown
 	std::string rssiTs1, rssiTs2;	// "-71 dBm", empty when unknown
 	std::string ts1, ts2;	// the slot's modules, static ones first
+	unsigned colourCode = 1;	// what goes to the repeater
+	std::string colourCodeSource;	// default, learned or configured
 };
 
 class CHyteraProtocol : public CRepeaterDmrProtocol, public CHyteraMasterEvents
@@ -86,6 +89,7 @@ protected:
 	void Removed(uint32_t peerId, const char *why) override;
 	void DmrdIn(const SHyteraSession &s, const SDmrd &d) override;
 	void Debug(const std::string &) override;
+	void Info(const std::string &) override;
 
 private:
 	static SHyteraMasterConfig MasterConfig(void);	// from g_Configure

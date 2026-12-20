@@ -73,6 +73,7 @@ bool CHyteraPlugin::Configure(CConfigure &cfg, const CIniSection &section)
 	cfg.Set(HyteraKeys::enable, false);
 	cfg.Set(HyteraKeys::port, unsigned(DEFAULT_P2P_PORT));
 	cfg.Set(HyteraKeys::maxrepeaters, 16u);
+	cfg.Set(HyteraKeys::colourcode, 1u);
 	ini.SetDefaults(cfg);
 
 	for (const auto &[key, value] : section)
@@ -83,6 +84,10 @@ bool CHyteraPlugin::Configure(CConfigure &cfg, const CIniSection &section)
 			cfg.Set(HyteraKeys::port, CConfigure::ParseUnsigned(value, "Hytera Port", 1024, 65534, DEFAULT_P2P_PORT));
 		else if (key == "MaxRepeaters")
 			cfg.Set(HyteraKeys::maxrepeaters, CConfigure::ParseUnsigned(value, "Hytera MaxRepeaters", 1, 256, 16));
+		// deviation from RYSEN's [HYTERA] stanzas: the colour code of what goes to a repeater before it has
+		// transmitted (RYSEN sends colour code 1 always)
+		else if (key == "ColourCode")
+			cfg.Set(HyteraKeys::colourcode, CConfigure::ParseUnsigned(value, "Hytera ColourCode", 0, 15, 1));
 		else if (key.compare(0, 8, "Identity") == 0)
 		{
 			std::string error;
@@ -146,7 +151,9 @@ nlohmann::json RepeaterRows(CProtocol *proto)
 			{"rssi_ts1", r.rssiTs1},
 			{"rssi_ts2", r.rssiTs2},
 			{"ts1", r.ts1},
-			{"ts2", r.ts2}
+			{"ts2", r.ts2},
+			{"colour_code", r.colourCode},
+			{"colour_code_source", r.colourCodeSource}
 		});
 	return rows;
 }
@@ -222,6 +229,7 @@ nlohmann::json CHyteraPlugin::AdminUi(void) const
 				{{"key", "rssi_ts2"}, {"label", "RSSI TS2"}},
 				{{"key", "ts1"}, {"label", "TS1"}},
 				{{"key", "ts2"}, {"label", "TS2"}},
+				{{"key", "colour_code"}, {"label", "CC"}},
 				{{"key", "since"}, {"label", "Since"}, {"format", "time"}},
 				{{"key", "last_keepalive"}, {"label", "Last keep-alive"}, {"format", "time"}}
 			})},

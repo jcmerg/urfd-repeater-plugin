@@ -16,6 +16,25 @@ RPT_NS_BEGIN
 namespace
 {
 constexpr uint32_t MAX_HYTERA_ID = 0xFFFFFF;
+constexpr unsigned MAX_COLOUR_CODE = 15;
+
+// "CC<n>", n 0 to 15 in one or two digits
+bool ParseColourCodeFlag(const std::string &flag, uint8_t &cc)
+{
+    if (flag.size() < 3 || flag.size() > 4 || flag.compare(0, 2, "CC") != 0)
+        return false;
+    unsigned v = 0;
+    for (size_t i = 2; i < flag.size(); i++)
+    {
+        if (flag[i] < '0' || flag[i] > '9')
+            return false;
+        v = v * 10 + unsigned(flag[i] - '0');
+    }
+    if (v > MAX_COLOUR_CODE)
+        return false;
+    cc = uint8_t(v);
+    return true;
+}
 
 std::vector<std::string> Split(const std::string &text, char sep)
 {
@@ -50,10 +69,13 @@ bool ParseIdentity(const std::string &value, SHyteraIdentity &out, uint32_t &ip,
     for (size_t i = 1; i < parts.size(); i++)
     {
         const std::string flag = Upper(parts[i]);
+        uint8_t cc = 0;
         if (flag == "HMTP")
             id.hmtp = true;
         else if (flag == "NORDAC")
             id.rdac = false;
+        else if (!id.colourCode && ParseColourCodeFlag(flag, cc))
+            id.colourCode = cc;
         else
         {
             bad = parts[i];
@@ -84,7 +106,7 @@ bool AddIdentity(std::map<uint32_t, SHyteraIdentity> &byIp, const std::string &i
     uint32_t ip = 0;
     if (!ParseIdentity(value, identity, ip, bad))
     {
-        error = "Identity" + idText + ": " + bad + " does not fit <ipv4>[,HMTP][,NORDAC]";
+        error = "Identity" + idText + ": " + bad + " does not fit <ipv4>[,HMTP][,NORDAC][,CC<0-15>]";
         return false;
     }
     for (const auto &kv : byIp)
@@ -116,6 +138,8 @@ std::string IdentitiesText(const std::map<uint32_t, SHyteraIdentity> &byIp)
             out += ",HMTP";
         else if (!kv.second.rdac)
             out += ",NORDAC";
+        if (kv.second.colourCode)
+            out += ",CC" + std::to_string(unsigned(*kv.second.colourCode));
     }
     return out;
 }

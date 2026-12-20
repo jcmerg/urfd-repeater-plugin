@@ -12,6 +12,7 @@
 #include <utility>
 
 #include "core/Bptc.h"
+#include "core/ColourCode.h"
 #include "hytera/HyteraConst.h"
 #include "hytera/HyteraWire.h"
 
@@ -43,18 +44,20 @@ constexpr size_t PREFIX_LEN = 4;
 constexpr size_t OUT_SEQ_LEN = 4;   // little endian at MEDIA_SEQUENCE_OFFSET
 constexpr size_t WIRE_ID_LEN = 4;
 constexpr size_t SLOT_FIELDS_LEN = 6;   // colour code and frame type words, 20..26
+constexpr size_t COLOUR_CODE_FIELD_LEN = 2;   // at MEDIA_COLOR_CODE_OFFSET
 
 // FLCO of the full LC of a synthesized terminator
 constexpr uint8_t FLCO_GROUP = 0x00;
 constexpr uint8_t FLCO_PRIVATE = 0x03;
+constexpr uint8_t LC_DATA_TYPE_HEADER = 1;
 constexpr uint8_t LC_DATA_TYPE_TERMINATOR = 2;
 
 // the 48 bit field between the AMBE halves of a voice burst: EMB (8 bits), embedded LC fragment (32), EMB (8)
 constexpr int EMB_FIRST_BIT = 108;
 constexpr int EMB_LC_BIT = 116;
 constexpr int EMB_LAST_BIT = 148;
-// EMB of bursts B..E (colour code 1, PI 0, LCSS first, continuation, continuation, last), as ipsc/IpscVoice.cpp
-const uint8_t EMB_B_TO_E[4][2] = {{0x13, 0x91}, {0x17, 0x74}, {0x17, 0x74}, {0x15, 0x07}};
+// LCSS of the EMB of bursts B..E: first, continuation, continuation, last (as ipsc/IpscVoice.cpp)
+const uint8_t LCSS_B_TO_E[4] = {1, 3, 3, 2};
 
 bool GetBit(const uint8_t *p, int i) { return (p[i / 8] >> (7 - i % 8)) & 1; }
 void SetBit(uint8_t *p, int i, bool v)
@@ -148,6 +151,22 @@ uint8_t HyteraUplinkRssi(const uint8_t *p, size_t n)
     return n > off ? p[off] : 0;
 }
 
+std::optional<uint8_t> InboundColourCode(const uint8_t *p, size_t n)
+{
+    if (n != MEDIA_MIN_LEN)
+        return std::nullopt;
+    const uint16_t slotType = uint16_t(p[MEDIA_SLOT_TYPE_OFFSET] << 8 | p[MEDIA_SLOT_TYPE_OFFSET + 1]);
+    const auto burst = *HyteraPayloadToDmrd(p + MEDIA_PAYLOAD_OFFSET, MEDIA_PAYLOAD_LEN);
+    if (slotType == SLOT_VOICE_LC_HEADER)
+        return SlotTypeColourCode(burst.data(), LC_DATA_TYPE_HEADER);
+    if (slotType == SLOT_VOICE_LC_TERMINATOR)
+        return SlotTypeColourCode(burst.data(), LC_DATA_TYPE_TERMINATOR);
+    const auto dtype = VoiceSlotDtype(slotType);
+    if (dtype && *dtype >= 1)
+        return EmbColourCode(burst.data());
+    return std::nullopt;
+}
+
 CHyteraVoice::CHyteraVoice(uint32_t peerId, StreamFactory f)
     : m_PeerId(peerId), m_StreamFactory(std::move(f)), m_Rng(std::random_device{}())
 {
@@ -156,6 +175,12 @@ CHyteraVoice::CHyteraVoice(uint32_t peerId, StreamFactory f)
 void CHyteraVoice::SetPeerId(uint32_t peerId)
 {
     m_PeerId = peerId;
+}
+
+void CHyteraVoice::SetColourCode(uint8_t cc)
+{
+    if (cc <= 15)
+        m_ColourCode = cc;
 }
 
 void CHyteraVoice::Reset()
@@ -311,8 +336,13 @@ Bytes CHyteraVoice::BuildOutbound(uint8_t ts, uint8_t packetType, uint16_t slotT
     b[MEDIA_SLOT_TYPE_OFFSET + 1] = uint8_t(slotType);
     if (slotType != SLOT_VOICE_LC_TERMINATOR)
     {
+        // deviation from hytera_voice.py: the colour code field holds the repeater's colour code in each nibble
+        // (RYSEN writes a constant 1111). The captures show it so: normal_ts1.hex (RD985, slot types on colour code
+        // 1) has 1111, hr1065_hmtp.hex (HR1065, colour code 5) has 5555
         uint8_t *f = &b[MEDIA_COLOR_CODE_OFFSET];
-        const uint8_t fields[SLOT_FIELDS_LEN] = {0x11, 0x11, uint8_t(callStart ? 0x11 : 0x00), uint8_t(callStart ? 0x11 : 0x00),
+        const uint8_t cc = uint8_t(m_ColourCode << 4 | m_ColourCode);
+        static_assert(COLOUR_CODE_FIELD_LEN == 2, "two bytes of colour code");
+        const uint8_t fields[SLOT_FIELDS_LEN] = {cc, cc, uint8_t(callStart ? 0x11 : 0x00), uint8_t(callStart ? 0x11 : 0x00),
                                                  uint8_t(callStart ? 0x00 : 0x10), 0x00};
         std::copy(std::begin(fields), std::end(fields), f);
     }
@@ -345,7 +375,6 @@ std::optional<CHyteraVoice::SEncoded> CHyteraVoice::Encode(const SDmrd &d, uint8
     const uint8_t ts = d.slot == 2 ? 2 : 1;
     SOutSlot &out = m_Out[ts];
     const uint32_t stream = d.streamId;
-    const auto payload = *DmrdPayloadToHytera(d.payload.data(), d.payload.size(), quality);
 
     if (d.frameType == HBPF_DATA_SYNC && d.dtypeVseq == HBPF_SLT_VHEAD)
     {
@@ -354,7 +383,11 @@ std::optional<CHyteraVoice::SEncoded> CHyteraVoice::Encode(const SDmrd &d, uint8
         out.stream = stream;
         out.seq = 0;
         out.privateCall = d.unit;
-        return Emit(ts, PACKET_MEDIA, SLOT_VOICE_LC_HEADER, d.src, d.dst, payload, false, d.unit, false);
+        // deviation from hytera_voice.py: the slot type carries the repeater's colour code (RYSEN passes urfd's 1)
+        auto burst = d.payload;
+        SetBurstSlotType(burst.data(), m_ColourCode, LC_DATA_TYPE_HEADER);
+        return Emit(ts, PACKET_MEDIA, SLOT_VOICE_LC_HEADER, d.src, d.dst,
+                    *DmrdPayloadToHytera(burst.data(), burst.size(), quality), false, d.unit, false);
     }
 
     if (d.frameType == HBPF_VOICE || d.frameType == HBPF_VOICE_SYNC)
@@ -385,10 +418,15 @@ std::optional<CHyteraVoice::SEncoded> CHyteraVoice::Encode(const SDmrd &d, uint8
         if (pos >= 1 && pos <= 4 && out.embVoiceLc)
         {
             const auto frag = EmbeddedLcFragments(VoiceLc(out.privateCall, d.dst, d.src))[pos - 1];
-            PutBits(burst.data(), EMB_FIRST_BIT, &EMB_B_TO_E[pos - 1][0], 8);
+            const auto emb = EmbBytes(m_ColourCode, false, LCSS_B_TO_E[pos - 1]);
+            PutBits(burst.data(), EMB_FIRST_BIT, &emb[0], 8);
             PutBits(burst.data(), EMB_LC_BIT, frag.data(), 32);
-            PutBits(burst.data(), EMB_LAST_BIT, &EMB_B_TO_E[pos - 1][1], 8);
+            PutBits(burst.data(), EMB_LAST_BIT, &emb[1], 8);
         }
+        // deviation from hytera_voice.py: the EMB of bursts B..F carries the repeater's colour code, its PI and LCSS
+        // kept (RYSEN passes urfd's colour code 1). The AMBE bits and the embedded signalling stay
+        else if (pos >= 1)
+            RecolourVoiceBurst(burst.data(), m_ColourCode);
         return Emit(ts, PACKET_MEDIA, *slotType, d.src, d.dst, *DmrdPayloadToHytera(burst.data(), burst.size(), quality),
                     false, out.privateCall, true);
     }
@@ -397,7 +435,11 @@ std::optional<CHyteraVoice::SEncoded> CHyteraVoice::Encode(const SDmrd &d, uint8
     {
         if (out.stream != stream)
             return std::nullopt;
-        auto e = Emit(ts, PACKET_TERMINATOR, SLOT_VOICE_LC_TERMINATOR, d.src, d.dst, payload, false, out.privateCall, true);
+        // deviation from hytera_voice.py: the slot type carries the repeater's colour code (RYSEN passes urfd's 1)
+        auto burst = d.payload;
+        SetBurstSlotType(burst.data(), m_ColourCode, LC_DATA_TYPE_TERMINATOR);
+        auto e = Emit(ts, PACKET_TERMINATOR, SLOT_VOICE_LC_TERMINATOR, d.src, d.dst,
+                      *DmrdPayloadToHytera(burst.data(), burst.size(), quality), false, out.privateCall, true);
         CloseOut(ts);
         return e;
     }
@@ -419,7 +461,7 @@ std::optional<CHyteraVoice::SEncoded> CHyteraVoice::SynthesizeTerm(uint8_t ts)
         return std::nullopt;
     const SOutSlot &out = m_Out[ts];
     const auto lc = VoiceLc(out.privateCall, out.lastDst, out.lastSrc);
-    const auto burst = BptcBuildBurst(lc, LC_DATA_TYPE_TERMINATOR);
+    const auto burst = BptcBuildBurst(lc, LC_DATA_TYPE_TERMINATOR, m_ColourCode);
     const auto payload = *DmrdPayloadToHytera(burst.data(), burst.size());
     auto e = Emit(ts, PACKET_TERMINATOR, SLOT_VOICE_LC_TERMINATOR, out.lastSrc, out.lastDst, payload, false,
                   out.privateCall, true);

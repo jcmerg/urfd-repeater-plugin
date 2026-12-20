@@ -27,6 +27,11 @@ std::optional<std::array<uint8_t, 34>> DmrdPayloadToHytera(const uint8_t *p, siz
 // the quality byte of an uplink media packet (byte 58), 0 when the packet is shorter (hytera_uplink_rssi)
 uint8_t HyteraUplinkRssi(const uint8_t *p, size_t n);
 
+// deviation from hytera_voice.py: the colour code a 72-byte media packet of a repeater carries, from the slot type
+// of a voice header (1111) or terminator (2222) or from the EMB of a voice burst B..F (8888..CCCC), when that field
+// is a codeword without a bit error; nullopt for anything else. RYSEN reads no colour code
+std::optional<uint8_t> InboundColourCode(const uint8_t *p, size_t n);
+
 // one per repeater session: RYSEN HyteraVoiceTranslator
 class CHyteraVoice
 {
@@ -65,6 +70,9 @@ public:
     // outbound: one DMRD -> one media packet (encode_voice without late join)
     std::optional<SEncoded> Encode(const SDmrd &d, uint8_t quality = 0);
     bool OutStreamOpen(uint8_t ts) const;
+    // the colour code of what Encode and SynthesizeTerm build from now on (0..15, 1 by default; others ignored)
+    void SetColourCode(uint8_t cc);
+    uint8_t ColourCode() const { return m_ColourCode; }
     // the terminator of the open outbound stream on ts, which it closes; nothing without one
     std::optional<SEncoded> SynthesizeTerm(uint8_t ts);
 
@@ -104,6 +112,7 @@ private:
     void CloseOut(uint8_t ts);
 
     uint32_t m_PeerId;
+    uint8_t m_ColourCode = 1;
     StreamFactory m_StreamFactory;
     std::mt19937 m_Rng;
     std::array<SInSlot, 3> m_In{};

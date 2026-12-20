@@ -64,6 +64,7 @@ SHyteraMasterConfig CHyteraProtocol::MasterConfig(void)
 	ParseIpv4List(ConfigString(HyteraKeys::allowedips), c.allowedIps, bad);
 	ParseIdentitiesText(ConfigString(HyteraKeys::identities), c.identities);
 	c.keepaliveTimeout = ConfigUnsigned(HyteraKeys::katimeout, 60);
+	c.colourCode = uint8_t(std::min(ConfigUnsigned(HyteraKeys::colourcode, 1), 15u));	// checked by Configure
 	return c;
 }
 
@@ -340,6 +341,11 @@ void CHyteraProtocol::Debug(const std::string &text)
 		std::cout << HYTERA_NAME << ": " << text << std::endl;
 }
 
+void CHyteraProtocol::Info(const std::string &text)
+{
+	std::cout << HYTERA_NAME << ": " << text << std::endl;
+}
+
 ////////////////////////////////////////////////////////////////////////////////////////
 // admin
 
@@ -365,6 +371,8 @@ std::vector<SHyteraRepeaterInfo> CHyteraProtocol::GetRepeaters(void) const
 			r.since = unixNow - int64_t(std::llround(now - s->since));
 			r.lastKeepalive = unixNow - int64_t(std::llround(now - s->lastSeen));
 			r.mode = s->hmtpMode ? "HMTP" : "P2P";
+			r.colourCode = s->colourCode;
+			r.colourCodeSource = ColourSourceText(s->colourSource);
 			if (s->rdacState)
 			{
 				const SRdacMeta &m = s->rdacState->Meta();
