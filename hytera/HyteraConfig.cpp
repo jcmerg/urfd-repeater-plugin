@@ -8,6 +8,7 @@
 #include <sstream>
 #include <vector>
 
+#include "core/ColourCode.h"
 #include "core/Dmrd.h"
 #include "core/RepeaterConfig.h"
 
@@ -16,24 +17,11 @@ RPT_NS_BEGIN
 namespace
 {
 constexpr uint32_t MAX_HYTERA_ID = 0xFFFFFF;
-constexpr unsigned MAX_COLOUR_CODE = 15;
 
 // "CC<n>", n 0 to 15 in one or two digits
 bool ParseColourCodeFlag(const std::string &flag, uint8_t &cc)
 {
-    if (flag.size() < 3 || flag.size() > 4 || flag.compare(0, 2, "CC") != 0)
-        return false;
-    unsigned v = 0;
-    for (size_t i = 2; i < flag.size(); i++)
-    {
-        if (flag[i] < '0' || flag[i] > '9')
-            return false;
-        v = v * 10 + unsigned(flag[i] - '0');
-    }
-    if (v > MAX_COLOUR_CODE)
-        return false;
-    cc = uint8_t(v);
-    return true;
+    return flag.compare(0, 2, "CC") == 0 && ParseColourCodeDigits(flag.substr(2), cc);
 }
 
 std::vector<std::string> Split(const std::string &text, char sep)
@@ -157,11 +145,6 @@ bool ParseIdentitiesText(const std::string &text, std::map<uint32_t, SHyteraIden
             return false;
     }
     return true;
-}
-
-bool ParseColourCode(const std::string &value, uint8_t &cc)
-{
-    return ParseColourCodeFlag("CC" + Trim(value), cc);
 }
 
 bool HyteraPortsFit(unsigned port, unsigned maxRepeaters)

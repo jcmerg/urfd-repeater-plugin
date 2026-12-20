@@ -17,6 +17,7 @@
 #include <string>
 #include <vector>
 
+#include "core/ColourCode.h"
 #include "core/Dmrd.h"
 #include "core/Ns.h"
 #include "hytera/HyteraConst.h"
@@ -37,8 +38,8 @@ struct SHyteraIdentity
 };
 
 // where a session's colour code comes from: [Hytera] ColourCode, learned from the repeater, its Identity's CC<n>
-enum class EHyteraColourSource { DEFAULT, LEARNED, CONFIGURED };
-const char *ColourSourceText(EHyteraColourSource s);   // "default", "learned", "configured"
+// (core/ColourCode, ColourSourceText there)
+using EHyteraColourSource = EColourSource;
 
 struct SHyteraMasterConfig
 {
@@ -50,7 +51,10 @@ struct SHyteraMasterConfig
     uint8_t colourCode = 1;                                // [Hytera] ColourCode: before one is learned
 };
 
-struct SHyteraSession
+// deviation from hytera_master.py: the DMR colour code of what goes to the repeater (RYSEN sends colour code 1),
+// and the one its media carries, learned from FEC-clean slot types and EMBs; reset with the session
+// (SColourCodeState: colourCode, colourSource, learnedColourCode, pendingColourCode, mismatchLogged)
+struct SHyteraSession : SColourCodeState
 {
     uint32_t ip = 0;               // the key: the P2P host (hytera_proxy.py _session_for_host)
     unsigned pair = 0;             // DMR port p2pPort+1+2*pair, RDAC p2pPort+2+2*pair
@@ -67,13 +71,6 @@ struct SHyteraSession
     std::unique_ptr<CHyteraVoice> voice;
     std::unique_ptr<CHyteraPacer> pacer;
     std::array<Clock, 3> lastOutbound{};      // by ts
-    // deviation from hytera_master.py: the DMR colour code of what goes to the repeater (RYSEN sends colour code 1),
-    // and the one its media carries, learned from FEC-clean slot types and EMBs; reset with the session
-    uint8_t colourCode = 1;
-    EHyteraColourSource colourSource = EHyteraColourSource::DEFAULT;
-    std::optional<uint8_t> learnedColourCode;
-    std::optional<uint8_t> pendingColourCode;   // another value in the last clean field: a second one switches
-    std::optional<uint8_t> mismatchLogged;   // the learned colour code last logged against a configured one
 };
 
 class CHyteraMasterEvents

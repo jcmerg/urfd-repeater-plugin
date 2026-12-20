@@ -8,6 +8,9 @@
 #include <bitset>
 #include <cstdint>
 #include <optional>
+#include <string>
+
+#include "core/RepeaterConfig.h"
 
 RPT_NS_BEGIN
 
@@ -158,6 +161,98 @@ void RecolourVoiceBurst(uint8_t *burst33, uint8_t cc, uint8_t fallbackLcss)
         SetBurstEmb(burst33, cc, false, fallbackLcss);
     else
         SetBurstEmb(burst33, cc, (r.data & 4) != 0, r.data & 3);
+}
+
+bool ParseColourCodeDigits(const std::string &digits, uint8_t &cc)
+{
+    if (digits.empty() || digits.size() > 2)
+        return false;
+    unsigned v = 0;
+    for (char c : digits)
+    {
+        if (c < '0' || c > '9')
+            return false;
+        v = v * 10 + unsigned(c - '0');
+    }
+    if (v > 15)
+        return false;
+    cc = uint8_t(v);
+    return true;
+}
+
+bool ParseColourCode(const std::string &value, uint8_t &cc)
+{
+    return ParseColourCodeDigits(Trim(value), cc);
+}
+
+const char *ColourSourceText(EColourSource s)
+{
+    switch (s)
+    {
+    case EColourSource::LEARNED:    return "learned";
+    case EColourSource::CONFIGURED: return "configured";
+    default:                        return "default";
+    }
+}
+
+void SColourCodeState::ApplyColourSource(std::optional<uint8_t> configured, uint8_t deflt)
+{
+    if (configured)
+    {
+        colourCode = *configured;
+        colourSource = EColourSource::CONFIGURED;
+    }
+    else if (learnedColourCode)
+    {
+        colourCode = *learnedColourCode;
+        colourSource = EColourSource::LEARNED;
+    }
+    else
+    {
+        colourCode = deflt;
+        colourSource = EColourSource::DEFAULT;
+    }
+}
+
+std::string SColourCodeState::LearnFromField(uint8_t cc, std::optional<uint8_t> configured, uint8_t deflt,
+                                             const std::string &who)
+{
+    if (learnedColourCode == cc)
+    {
+        pendingColourCode.reset();   // the learned value again: a stray field before it does not count
+        return std::string();
+    }
+    // the first value is learned at once; a change needs the new value in two consecutive clean fields
+    if (learnedColourCode && pendingColourCode != cc)
+    {
+        pendingColourCode = cc;
+        return std::string();
+    }
+    pendingColourCode.reset();
+    const uint8_t previous = colourCode;
+    learnedColourCode = cc;
+    ApplyColourSource(configured, deflt);
+    const std::string n = std::to_string(unsigned(cc));
+    if (colourSource == EColourSource::CONFIGURED)
+    {
+        if (cc != colourCode && mismatchLogged != cc)
+        {
+            mismatchLogged = cc;
+            return who + " transmits on colour code " + n + ", configured " + std::to_string(unsigned(colourCode)) +
+                   " kept";
+        }
+        return std::string();
+    }
+    if (cc != previous)
+        return who + " is on colour code " + n + " (learned)";
+    return std::string();
+}
+
+void SColourCodeState::ForgetLearnedColourCode()
+{
+    learnedColourCode.reset();
+    pendingColourCode.reset();
+    mismatchLogged.reset();
 }
 
 RPT_NS_END

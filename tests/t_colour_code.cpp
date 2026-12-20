@@ -212,3 +212,80 @@ TEST(bptc_build_burst_colour_code_one_unchanged)
         }
     }
 }
+
+// ---- the learning rules and the colour code keys, shared by both plugins ----
+
+TEST(colour_code_digits_and_key)
+{
+    uint8_t cc = 99;
+    CHECK(ParseColourCodeDigits("0", cc));
+    CHECK_EQ(cc, 0);
+    CHECK(ParseColourCodeDigits("15", cc));
+    CHECK_EQ(cc, 15);
+    CHECK(ParseColourCodeDigits("07", cc));
+    CHECK_EQ(cc, 7);
+    for (const char *v : {"", " 3", "3 ", "16", "100", "x", "-1", "+3", "3a"})
+        CHECK(!ParseColourCodeDigits(v, cc));
+    CHECK_EQ(cc, 7);
+    CHECK(ParseColourCode(" 12\t", cc));
+    CHECK_EQ(cc, 12);
+    for (const char *v : {"16", "", "x", "-1", "+3", "1 5", "100", "3a"})
+        CHECK(!ParseColourCode(v, cc));
+    CHECK_EQ(cc, 12);
+}
+
+TEST(colour_code_state_sources)
+{
+    SColourCodeState s;
+    CHECK_EQ(s.colourCode, 1);
+    CHECK(s.colourSource == EColourSource::DEFAULT);
+    s.ApplyColourSource(std::nullopt, 4);
+    CHECK_EQ(s.colourCode, 4);
+    CHECK_EQ(std::string(ColourSourceText(s.colourSource)), std::string("default"));
+    CHECK_EQ(s.LearnFromField(6, std::nullopt, 4, "repeater 123456"),
+             std::string("repeater 123456 is on colour code 6 (learned)"));
+    CHECK_EQ(s.colourCode, 6);
+    CHECK_EQ(std::string(ColourSourceText(s.colourSource)), std::string("learned"));
+    // configured over learned
+    s.ApplyColourSource(uint8_t(9), 4);
+    CHECK_EQ(s.colourCode, 9);
+    CHECK_EQ(std::string(ColourSourceText(s.colourSource)), std::string("configured"));
+    s.ApplyColourSource(std::nullopt, 4);
+    CHECK_EQ(s.colourCode, 6);
+    s.ForgetLearnedColourCode();
+    CHECK(!s.learnedColourCode && !s.pendingColourCode && !s.mismatchLogged);
+    s.ApplyColourSource(std::nullopt, 4);
+    CHECK_EQ(s.colourCode, 4);
+    CHECK(s.colourSource == EColourSource::DEFAULT);
+}
+
+TEST(colour_code_state_learning_rules)
+{
+    SColourCodeState s;
+    // the first clean field teaches at once; the value in use already is not logged
+    CHECK_EQ(s.LearnFromField(1, std::nullopt, 1, "r"), std::string());
+    CHECK(s.learnedColourCode == uint8_t(1));
+    CHECK(s.colourSource == EColourSource::LEARNED);
+    // a change needs two consecutive clean fields
+    CHECK_EQ(s.LearnFromField(3, std::nullopt, 1, "r"), std::string());
+    CHECK_EQ(s.colourCode, 1);
+    CHECK(s.pendingColourCode == uint8_t(3));
+    CHECK_EQ(s.LearnFromField(1, std::nullopt, 1, "r"), std::string());   // the learned value resets the count
+    CHECK(!s.pendingColourCode);
+    CHECK_EQ(s.LearnFromField(3, std::nullopt, 1, "r"), std::string());
+    CHECK_EQ(s.LearnFromField(4, std::nullopt, 1, "r"), std::string());   // a third value replaces the pending
+    CHECK_EQ(s.colourCode, 1);
+    CHECK_EQ(s.LearnFromField(4, std::nullopt, 1, "r"), std::string("r is on colour code 4 (learned)"));
+    CHECK_EQ(s.colourCode, 4);
+    CHECK(!s.pendingColourCode);
+    // a configured value wins; the mismatch is logged once per learned value
+    SColourCodeState c;
+    c.ApplyColourSource(uint8_t(2), 1);
+    CHECK_EQ(c.LearnFromField(5, uint8_t(2), 1, "r"), std::string("r transmits on colour code 5, configured 2 kept"));
+    CHECK_EQ(c.colourCode, 2);
+    CHECK(c.colourSource == EColourSource::CONFIGURED);
+    CHECK_EQ(c.LearnFromField(5, uint8_t(2), 1, "r"), std::string());
+    CHECK_EQ(c.LearnFromField(2, uint8_t(2), 1, "r"), std::string());   // pending only
+    CHECK_EQ(c.LearnFromField(2, uint8_t(2), 1, "r"), std::string());   // learned 2 = configured: no line
+    CHECK(c.learnedColourCode == uint8_t(2));
+}

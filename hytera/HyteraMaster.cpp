@@ -32,8 +32,6 @@ bool SameIdentity(const std::optional<SHyteraIdentity> &a, const std::optional<S
 constexpr uint8_t PACKET_TYPE_MASK = 0x3f;
 constexpr uint8_t PACKET_CALL_START = 0x02;
 
-std::string CcText(uint8_t cc) { return std::to_string(unsigned(cc)); }
-
 std::string Hex(const uint8_t *p, size_t n)
 {
     static const char digits[] = "0123456789abcdef";
@@ -70,16 +68,6 @@ uint16_t WireSlotType(const Bytes &media72)
                : uint16_t(media72[MEDIA_SLOT_TYPE_OFFSET] << 8 | media72[MEDIA_SLOT_TYPE_OFFSET + 1]);
 }
 }   // namespace
-
-const char *ColourSourceText(EHyteraColourSource s)
-{
-    switch (s)
-    {
-    case EHyteraColourSource::LEARNED:    return "learned";
-    case EHyteraColourSource::CONFIGURED: return "configured";
-    default:                              return "default";
-    }
-}
 
 CHyteraMaster::CHyteraMaster(const SHyteraMasterConfig &cfg, CHyteraMasterEvents &ev) : m_Cfg(cfg), m_Ev(ev) {}
 
@@ -316,9 +304,7 @@ void CHyteraMaster::ResetSession(SHyteraSession &s, Clock now)
     s.hmtp.reset();
     s.hmtpLearned = false;
     s.lastOutbound = {};
-    s.learnedColourCode.reset();
-    s.pendingColourCode.reset();
-    s.mismatchLogged.reset();
+    s.ForgetLearnedColourCode();
     ApplyColourCode(s);
     s.announced = false;
     s.announcedId = 0;   // the host was told the client is gone: the next announcement is a new one
@@ -519,53 +505,19 @@ void CHyteraMaster::LearnColourCode(SHyteraSession &s, const uint8_t *p, size_t 
     const auto cc = InboundColourCode(p, n);
     if (!cc)
         return;
-    if (s.learnedColourCode == cc)
-    {
-        s.pendingColourCode.reset();   // the learned value again: a stray field before it does not count
-        return;
-    }
-    // the first value is learned at once; a change needs the new value in two consecutive clean fields
-    if (s.learnedColourCode && s.pendingColourCode != cc)
-    {
-        s.pendingColourCode = cc;
-        return;
-    }
-    s.pendingColourCode.reset();
-    const uint8_t previous = s.colourCode;
-    s.learnedColourCode = cc;
-    ApplyColourCode(s);
-    const std::string rpt = "repeater " + std::to_string(s.peerId);
-    if (s.colourSource == EHyteraColourSource::CONFIGURED)
-    {
-        if (*cc != s.colourCode && s.mismatchLogged != cc)
-        {
-            s.mismatchLogged = cc;
-            m_Ev.Info(rpt + " transmits on colour code " + CcText(*cc) + ", configured " + CcText(s.colourCode) +
-                      " kept");
-        }
-    }
-    else if (*cc != previous)
-        m_Ev.Info(rpt + " is on colour code " + CcText(*cc) + " (learned)");
+    const auto identity = IdentityOf(m_Cfg, s.ip);
+    const std::string line = s.LearnFromField(*cc, identity ? identity->colourCode : std::nullopt, m_Cfg.colourCode,
+                                              "repeater " + std::to_string(s.peerId));
+    if (s.voice)
+        s.voice->SetColourCode(s.colourCode);
+    if (!line.empty())
+        m_Ev.Info(line);
 }
 
 void CHyteraMaster::ApplyColourCode(SHyteraSession &s)
 {
     const auto identity = IdentityOf(m_Cfg, s.ip);
-    if (identity && identity->colourCode)
-    {
-        s.colourCode = *identity->colourCode;
-        s.colourSource = EHyteraColourSource::CONFIGURED;
-    }
-    else if (s.learnedColourCode)
-    {
-        s.colourCode = *s.learnedColourCode;
-        s.colourSource = EHyteraColourSource::LEARNED;
-    }
-    else
-    {
-        s.colourCode = m_Cfg.colourCode;
-        s.colourSource = EHyteraColourSource::DEFAULT;
-    }
+    s.ApplyColourSource(identity ? identity->colourCode : std::nullopt, m_Cfg.colourCode);
     if (s.voice)
         s.voice->SetColourCode(s.colourCode);
 }
