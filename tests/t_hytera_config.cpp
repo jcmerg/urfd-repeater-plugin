@@ -160,3 +160,17 @@ TEST(hytera_identity_colour_code_text_roundtrip)
         CHECK_EQ(back[kv.first].rdac, kv.second.rdac);
     }
 }
+
+TEST(hytera_colour_code_key)
+{
+    uint8_t cc = 99;
+    CHECK(ParseColourCode("0", cc));
+    CHECK_EQ(cc, 0);
+    CHECK(ParseColourCode(" 15 ", cc));
+    CHECK_EQ(cc, 15);
+    CHECK(ParseColourCode("3", cc));
+    CHECK_EQ(cc, 3);
+    for (const char *v : {"16", "", "x", "-1", "+3", "1 5", "100", "3a"})
+        CHECK(!ParseColourCode(v, cc));
+    CHECK_EQ(cc, 3);
+}

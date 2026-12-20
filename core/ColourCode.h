@@ -20,8 +20,11 @@ RPT_NS_BEGIN
 struct SFecDecoded
 {
     uint8_t data = 0;     // of the nearest codeword
-    unsigned errors = 0;  // bits that differ from it; 0: the word is a codeword
+    unsigned errors = 0;  // bits that differ from it; 0: the word is a codeword. Beyond GOLAY2087_CORRECTS or
+                          // QR1676_CORRECTS the word is uncorrectable and data is a guess
 };
+constexpr unsigned GOLAY2087_CORRECTS = 3;
+constexpr unsigned QR1676_CORRECTS = 2;
 
 // the 20-bit codeword of a slot type (colour code in the top 4 data bits, data type in the low 4)
 uint32_t Golay2087Encode(uint8_t data);
@@ -44,8 +47,8 @@ void SetBurstEmb(uint8_t *burst33, uint8_t cc, bool pi, uint8_t lcss);
 std::optional<uint8_t> SlotTypeColourCode(const uint8_t *burst33, uint8_t dataType);
 std::optional<uint8_t> EmbColourCode(const uint8_t *burst33);
 
-// a voice burst B..F on another colour code: the EMB again, PI and LCSS of its nearest codeword kept. Nothing else
-// of the burst (AMBE, embedded signalling) changes
-void RecolourVoiceBurst(uint8_t *burst33, uint8_t cc);
+// a voice burst B..F on another colour code: the EMB again, PI and LCSS of its nearest codeword kept; an EMB beyond
+// correction gets PI 0 and fallbackLcss. Nothing else of the burst (AMBE, embedded signalling) changes
+void RecolourVoiceBurst(uint8_t *burst33, uint8_t cc, uint8_t fallbackLcss);
 
 RPT_NS_END

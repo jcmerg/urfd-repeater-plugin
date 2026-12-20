@@ -72,6 +72,7 @@ struct SHyteraSession
     uint8_t colourCode = 1;
     EHyteraColourSource colourSource = EHyteraColourSource::DEFAULT;
     std::optional<uint8_t> learnedColourCode;
+    std::optional<uint8_t> pendingColourCode;   // another value in the last clean field: a second one switches
     std::optional<uint8_t> mismatchLogged;   // the learned colour code last logged against a configured one
 };
 

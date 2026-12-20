@@ -317,6 +317,7 @@ void CHyteraMaster::ResetSession(SHyteraSession &s, Clock now)
     s.hmtpLearned = false;
     s.lastOutbound = {};
     s.learnedColourCode.reset();
+    s.pendingColourCode.reset();
     s.mismatchLogged.reset();
     ApplyColourCode(s);
     s.announced = false;
@@ -516,8 +517,21 @@ void CHyteraMaster::OnMedia(SHyteraSession &s, const uint8_t *p, size_t n, const
 void CHyteraMaster::LearnColourCode(SHyteraSession &s, const uint8_t *p, size_t n)
 {
     const auto cc = InboundColourCode(p, n);
-    if (!cc || s.learnedColourCode == cc)
+    if (!cc)
         return;
+    if (s.learnedColourCode == cc)
+    {
+        s.pendingColourCode.reset();   // the learned value again: a stray field before it does not count
+        return;
+    }
+    // the first value is learned at once; a change needs the new value in two consecutive clean fields
+    if (s.learnedColourCode && s.pendingColourCode != cc)
+    {
+        s.pendingColourCode = cc;
+        return;
+    }
+    s.pendingColourCode.reset();
+    const uint8_t previous = s.colourCode;
     s.learnedColourCode = cc;
     ApplyColourCode(s);
     const std::string rpt = "repeater " + std::to_string(s.peerId);
@@ -530,7 +544,7 @@ void CHyteraMaster::LearnColourCode(SHyteraSession &s, const uint8_t *p, size_t 
                       " kept");
         }
     }
-    else
+    else if (*cc != previous)
         m_Ev.Info(rpt + " is on colour code " + CcText(*cc) + " (learned)");
 }
 

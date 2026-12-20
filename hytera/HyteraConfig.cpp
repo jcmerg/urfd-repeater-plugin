@@ -159,6 +159,11 @@ bool ParseIdentitiesText(const std::string &text, std::map<uint32_t, SHyteraIden
     return true;
 }
 
+bool ParseColourCode(const std::string &value, uint8_t &cc)
+{
+    return ParseColourCodeFlag("CC" + Trim(value), cc);
+}
+
 bool HyteraPortsFit(unsigned port, unsigned maxRepeaters)
 {
     return port + 2ul * maxRepeaters <= 65535ul;

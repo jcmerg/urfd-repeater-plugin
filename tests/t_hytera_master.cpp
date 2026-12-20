@@ -1442,7 +1442,7 @@ Bytes Recoloured(const char *hex, uint8_t cc, uint8_t seq)
     if (slot == SLOT_VOICE_LC_HEADER || slot == SLOT_VOICE_LC_TERMINATOR)
         SetBurstSlotType(burst.data(), cc, slot == SLOT_VOICE_LC_HEADER ? 1 : 2);
     else
-        RecolourVoiceBurst(burst.data(), cc);
+        RecolourVoiceBurst(burst.data(), cc, 0);   // the capture's EMBs are clean: no fallback
     const auto wire = *DmrdPayloadToHytera(burst.data(), burst.size(), p[MEDIA_PAYLOAD_OFFSET + 32]);
     std::copy(wire.begin(), wire.end(), p.begin() + MEDIA_PAYLOAD_OFFSET);
     p[MEDIA_COLOR_CODE_OFFSET] = p[MEDIA_COLOR_CODE_OFFSET + 1] = uint8_t(cc << 4 | cc);
@@ -1500,26 +1500,73 @@ TEST(colour_code_default_until_learned)
     Out(m, ev, RPT_A, ValidHeader(0x02), 1);
     CHECK_EQ(SentHeaderColourCode(ev), 1);
 
-    // a change, from the EMB of a voice burst: logged once more
+    // a change needs the new value in two consecutive clean fields, here the EMBs of two voice bursts; logged once
     Media(m, ev, Recoloured(TS1_D, 6, 0x40));
-    CHECK_EQ(s->colourCode, 6);
+    CHECK_EQ(s->colourCode, 1);
     Media(m, ev, Recoloured(TS1_E, 6, 0x41));
+    CHECK_EQ(s->colourCode, 6);
+    Media(m, ev, Recoloured(TS1_F, 6, 0x42));
     CHECK_EQ(ev.info.size(), size_t(2));
     CHECK_EQ(Containing(ev.info, "colour code 6"), size_t(1));
     Out(m, ev, RPT_A, ValidHeader(0x03), 3);
     CHECK_EQ(SentHeaderColourCode(ev), 6);
 
-    // from a terminator, too; a damaged field teaches nothing
+    // a single stray field does not switch: the learned value in between starts the count again
     Media(m, ev, Recoloured(TS1_HEADER, 9, 0x50));
-    Bytes bad = Recoloured(TS1_TERM, 4, 0x51);
+    Media(m, ev, Recoloured(TS1_D, 6, 0x51));
+    Media(m, ev, Recoloured(TS1_E, 9, 0x52));
+    CHECK_EQ(s->colourCode, 6);
+    Media(m, ev, Recoloured(TS1_F, 6, 0x57));
+    // header and terminator in a row; a damaged field teaches nothing and does not count
+    Media(m, ev, Recoloured(TS1_HEADER, 9, 0x53));
+    Bytes bad = Recoloured(TS1_TERM, 4, 0x54);
     bad[MEDIA_PAYLOAD_OFFSET + (12 ^ 1)] ^= 0x01;
     Media(m, ev, bad);
+    CHECK_EQ(s->colourCode, 6);
+    Media(m, ev, Recoloured(TS1_TERM, 9, 0x55));
     CHECK_EQ(s->colourCode, 9);
-    Media(m, ev, Recoloured(TS1_TERM, 4, 0x52));
-    CHECK_EQ(s->colourCode, 4);
+    CHECK_EQ(Containing(ev.info, "colour code 9"), size_t(1));
     // burst A has no colour code: nothing changes
-    Media(m, ev, WithSeq(TS1_C, 0x53));
-    CHECK_EQ(s->colourCode, 4);
+    Media(m, ev, WithSeq(TS1_C, 0x56));
+    CHECK_EQ(s->colourCode, 9);
+}
+
+TEST(colour_code_zeroed_burst_teaches_nothing)
+{
+    // an all-zero EMB is the codeword of colour code 0, PI 0, LCSS 0; a zeroed burst (lost-frame fill) is no evidence
+    CFake ev;
+    CHyteraMaster m(MediaCfg(), ev);
+    Setup(m, ev);
+    const SHyteraSession *s = Sess(m, IP_C);
+    CHECK(s != nullptr);
+    if (!s)
+        return;
+    Bytes zero = WithSeq(TS1_D, 0x30);   // 8888, burst B
+    std::fill(zero.begin() + MEDIA_PAYLOAD_OFFSET, zero.begin() + MEDIA_PAYLOAD_OFFSET + MEDIA_PAYLOAD_LEN, 0);
+    Media(m, ev, zero);
+    CHECK(!s->learnedColourCode.has_value());
+    CHECK(s->colourSource == EHyteraColourSource::DEFAULT);
+    // also not after a learned value: two zeroed bursts in a row switch nothing
+    Media(m, ev, Recoloured(TS1_HEADER, 5, 0x31));
+    CHECK_EQ(s->colourCode, 5);
+    zero[MEDIA_SEQUENCE_OFFSET] = 0x32;
+    Media(m, ev, zero);
+    zero[MEDIA_SEQUENCE_OFFSET] = 0x33;
+    Media(m, ev, zero);
+    CHECK_EQ(s->colourCode, 5);
+    CHECK_EQ(Containing(ev.info, "colour code 0"), size_t(0));
+}
+
+TEST(colour_code_learned_equal_to_the_one_in_use_is_not_logged)
+{
+    // a repeater on colour code 1 with the default 1: nothing to tell
+    CFake ev;
+    CHyteraMaster m(MediaCfg(), ev);
+    Setup(m, ev);
+    Media(m, ev, FromHex(TS1_HEADER));
+    const SHyteraSession *s = Sess(m, IP_C);
+    CHECK(s && s->colourSource == EHyteraColourSource::LEARNED);
+    CHECK(ev.info.empty());
 }
 
 TEST(colour_code_configured_wins_mismatch_logged_once)

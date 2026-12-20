@@ -4,7 +4,10 @@
 // Licensed under the GNU General Public License v3 or later
 #include "core/ColourCode.h"
 
+#include <array>
 #include <bitset>
+#include <cstdint>
+#include <optional>
 
 RPT_NS_BEGIN
 
@@ -148,10 +151,13 @@ std::optional<uint8_t> EmbColourCode(const uint8_t *burst33)
     return uint8_t(r.data >> 3);
 }
 
-void RecolourVoiceBurst(uint8_t *burst33, uint8_t cc)
+void RecolourVoiceBurst(uint8_t *burst33, uint8_t cc, uint8_t fallbackLcss)
 {
     const auto r = Qr1676Decode(BurstEmb(burst33));
-    SetBurstEmb(burst33, cc, (r.data & 4) != 0, r.data & 3);
+    if (r.errors > QR1676_CORRECTS)
+        SetBurstEmb(burst33, cc, false, fallbackLcss);
+    else
+        SetBurstEmb(burst33, cc, (r.data & 4) != 0, r.data & 3);
 }
 
 RPT_NS_END

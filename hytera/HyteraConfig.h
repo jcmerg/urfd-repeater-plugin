@@ -31,6 +31,9 @@ bool AddIdentity(std::map<uint32_t, SHyteraIdentity> &byIp, const std::string &i
 std::string IdentitiesText(const std::map<uint32_t, SHyteraIdentity> &byIp);
 bool ParseIdentitiesText(const std::string &text, std::map<uint32_t, SHyteraIdentity> &byIp);
 
+// [Hytera] ColourCode: 0 to 15 in one or two digits, blanks around allowed; false for anything else
+bool ParseColourCode(const std::string &value, uint8_t &cc);
+
 // the P2P port and the service ports Port+1 ... Port+2*maxRepeaters all below 65536
 bool HyteraPortsFit(unsigned port, unsigned maxRepeaters);
 

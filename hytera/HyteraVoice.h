@@ -29,7 +29,8 @@ uint8_t HyteraUplinkRssi(const uint8_t *p, size_t n);
 
 // deviation from hytera_voice.py: the colour code a 72-byte media packet of a repeater carries, from the slot type
 // of a voice header (1111) or terminator (2222) or from the EMB of a voice burst B..F (8888..CCCC), when that field
-// is a codeword without a bit error; nullopt for anything else. RYSEN reads no colour code
+// is a codeword without a bit error and not all zero (a zeroed burst is no evidence); nullopt for anything else.
+// RYSEN reads no colour code
 std::optional<uint8_t> InboundColourCode(const uint8_t *p, size_t n);
 
 // one per repeater session: RYSEN HyteraVoiceTranslator
@@ -70,7 +71,8 @@ public:
     // outbound: one DMRD -> one media packet (encode_voice without late join)
     std::optional<SEncoded> Encode(const SDmrd &d, uint8_t quality = 0);
     bool OutStreamOpen(uint8_t ts) const;
-    // the colour code of what Encode and SynthesizeTerm build from now on (0..15, 1 by default; others ignored)
+    // the colour code of the outbound streams opened from now on (0..15, 1 by default; others ignored); an open
+    // stream keeps the one it began with
     void SetColourCode(uint8_t cc);
     uint8_t ColourCode() const { return m_ColourCode; }
     // the terminator of the open outbound stream on ts, which it closes; nothing without one
@@ -102,11 +104,12 @@ private:
         bool privateCall = false;
         uint32_t lastSrc = 0, lastDst = 0;
         bool embVoiceLc = false;   // this superframe's bursts B..E carry the voice LC (the DMRD's had none)
+        uint8_t cc = 1;            // the colour code of the stream, pinned when it opens
     };
 
     std::optional<uint32_t> NewStreamId();
     Bytes BuildOutbound(uint8_t ts, uint8_t packetType, uint16_t slotType, uint32_t src, uint32_t dst,
-                        const std::array<uint8_t, 34> &payload, bool callStart, bool privateCall) const;
+                        const std::array<uint8_t, 34> &payload, bool callStart, bool privateCall, uint8_t cc) const;
     SEncoded Emit(uint8_t ts, uint8_t packetType, uint16_t slotType, uint32_t src, uint32_t dst,
                   const std::array<uint8_t, 34> &payload, bool callStart, bool privateCall, bool paced);
     void CloseOut(uint8_t ts);

@@ -183,7 +183,7 @@ TEST(recolour_voice_burst_keeps_ambe_lc_pi_and_lcss)
     for (uint8_t cc = 0; cc < 16; cc++)
     {
         auto b = orig;
-        RecolourVoiceBurst(b.data(), cc);
+        RecolourVoiceBurst(b.data(), cc, 0);
         CHECK_EQ(EmbColourCode(b.data()).value_or(99), cc);
         const auto r = Qr1676Decode(BurstEmb(b.data()));
         CHECK_EQ(r.data & 7, Qr1676Decode(BurstEmb(orig.data())).data & 7);   // PI and LCSS

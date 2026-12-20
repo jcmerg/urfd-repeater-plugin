@@ -8,6 +8,7 @@
 // second_sms_from_same_radios_gets_a_new_stream, private_sms_long_grows_data_blocks and
 // sms_round_trip_keeps_captured_slot_types (SMS and data are a non-goal). voice_without_header_is_dropped
 // becomes voice_without_header_opens_late_entry_stream; the group-only gate of encode_group is not ported.
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <memory>
@@ -71,13 +72,14 @@ Bytes ToBytes(const std::array<uint8_t, 33> &a)
 }
 
 // the synthetic Payload() (bytes 0..32, no valid slot type or EMB) as Encode sends it on colour code 1: the slot
-// type of a header or terminator (dataType 1, 2) or the EMB of a voice burst B..F (dataType 0) encoded again
-std::array<uint8_t, 33> AsSent(std::array<uint8_t, 33> p, uint8_t dataType)
+// type of a header or terminator (dataType 1, 2) or the EMB of a voice burst B..F (dataType 0, with the LCSS of its
+// position for an EMB beyond correction) encoded again
+std::array<uint8_t, 33> AsSent(std::array<uint8_t, 33> p, uint8_t dataType, uint8_t lcss = 0)
 {
     if (dataType)
         SetBurstSlotType(p.data(), 1, dataType);
     else
-        RecolourVoiceBurst(p.data(), 1);
+        RecolourVoiceBurst(p.data(), 1, lcss);
     return p;
 }
 
@@ -338,6 +340,9 @@ TEST(hytera_header_carries_voice_lc_to_rd985)
     CHECK_EQ(e->packet.size(), MEDIA_MIN_LEN);
     CHECK_EQ(Slice(e->packet, 0, 26), FromHex("00000000000000000100050102000000" "22221111111100001000"));
     const auto sent = AsSent(Payload(), 1);
+    // an independent oracle: dmr_utils3 const.py SLOT_TYPE['VOICE_LC_HEAD'] of colour code 1
+    const auto out = *HyteraPayloadToDmrd(e->packet.data() + MEDIA_PAYLOAD_OFFSET, MEDIA_PAYLOAD_LEN);
+    CHECK_EQ(BurstSlotType(out.data()), 0x11B8Cu);
     auto wire = DmrdPayloadToHytera(sent.data(), sent.size());
     CHECK_EQ(Slice(e->packet, 26, 60), Bytes(wire->begin(), wire->end()));
     CHECK_EQ(Slice(e->packet, 63, 67), WireId(9002));
@@ -358,7 +363,7 @@ TEST(hytera_voice_and_terminator_use_outbound_packet_types)
     CHECK_EQ(Slice(p, 18, 20), FromHex("9999"));
     CHECK_EQ(Slice(p, 20, 26), FromHex("111100001000"));
     auto back = HyteraPayloadToDmrd(p.data() + MEDIA_PAYLOAD_OFFSET, MEDIA_PAYLOAD_LEN);
-    CHECK(back && *back == AsSent(Payload(), 0));
+    CHECK(back && *back == AsSent(Payload(), 0, 3));   // burst C
 
     auto term = v.Encode(Dmrd(0x22));
     CHECK(term.has_value());
@@ -630,9 +635,9 @@ TEST(hytera_superframe_with_embedded_lc_is_unchanged)
     if (!b || !c)
         return;
     // (but for the EMB, encoded again for the colour code)
-    CHECK(*HyteraPayloadToDmrd(b->packet.data() + MEDIA_PAYLOAD_OFFSET, MEDIA_PAYLOAD_LEN) == AsSent(Payload(), 0));
+    CHECK(*HyteraPayloadToDmrd(b->packet.data() + MEDIA_PAYLOAD_OFFSET, MEDIA_PAYLOAD_LEN) == AsSent(Payload(), 0, 1));
     CHECK(*HyteraPayloadToDmrd(c->packet.data() + MEDIA_PAYLOAD_OFFSET, MEDIA_PAYLOAD_LEN) ==
-          AsSent(WithoutEmbeddedLc(Dmrd(0x02, stream)).payload, 0));
+          AsSent(WithoutEmbeddedLc(Dmrd(0x02, stream)).payload, 0, 3));
 }
 
 // ---- colour code ----
@@ -688,8 +693,20 @@ TEST(hytera_inbound_colour_code_from_captures)
     // the HR1065 capture is on colour code 5 (hr1065_hmtp.hex line 1, a header behind HMTP)
     const auto lines = ReadHexLines("tests/vectors/hytera/hr1065_hmtp.hex");
     CHECK(!lines.empty());
-    if (!lines.empty())
-        CHECK_EQ(InboundColourCode(lines[0].data() + 4, lines[0].size() - 4).value_or(99), 5);
+    CHECK(lines.size() >= 10);
+    if (lines.size() >= 10)
+    {
+        CHECK_EQ(InboundColourCode(lines[0].data() + 4, lines[0].size() - 4).value_or(99), 5);   // 1111
+        CHECK_EQ(InboundColourCode(lines[3].data() + 4, lines[3].size() - 4).value_or(99), 5);   // 2222
+        CHECK_EQ(InboundColourCode(lines[9].data() + 14, 72).value_or(99), 5);                   // AAAA, routed HMTP
+    }
+    // an all-zero EMB or slot type is a codeword (colour code 0) but no evidence
+    for (const char *hex : {TS1_D, TS1_HEADER})
+    {
+        Bytes z = FromHex(hex);
+        std::fill(z.begin() + MEDIA_PAYLOAD_OFFSET, z.begin() + MEDIA_PAYLOAD_OFFSET + MEDIA_PAYLOAD_LEN, 0);
+        CHECK(!InboundColourCode(z.data(), z.size()));
+    }
 }
 
 TEST(hytera_outbound_default_colour_code_is_one)
@@ -797,4 +814,56 @@ TEST(hytera_synthesized_terminator_and_call_start_get_the_colour_code)
     CHECK_EQ(v.ColourCode(), 0);
     v.SetColourCode(16);
     CHECK_EQ(v.ColourCode(), 0);
+}
+
+TEST(hytera_outbound_colour_code_pinned_per_stream)
+{
+    // a colour code that changes during an outbound call holds from the next stream on
+    CHyteraVoice v(PEER_ID);
+    v.SetColourCode(3);
+    const uint32_t stream = 0x0a0b0c12;
+    auto h = v.Encode(WithPayload(Dmrd(0x21, stream), BptcBuildBurst(LC_9001, 1)));
+    v.SetColourCode(5);
+    auto b = v.Encode(WithPayload(Dmrd(0x01, stream), CaptureBurst(TS1_D)));
+    auto t = v.Encode(WithPayload(Dmrd(0x22, stream), BptcBuildBurst(LC_9001, 2)));
+    CHECK(h && b && t);
+    if (!h || !b || !t)
+        return;
+    CHECK_EQ(EmbColourCode(SentBurst(b->packet).data()).value_or(99), 3);
+    CHECK_EQ(Slice(b->packet, 20, 22), FromHex("3333"));
+    CHECK_EQ(SlotTypeColourCode(SentBurst(t->packet).data(), 2).value_or(99), 3);
+    auto h2 = v.Encode(WithPayload(Dmrd(0x21, stream + 1), BptcBuildBurst(LC_9001, 1)));
+    CHECK(h2.has_value());
+    if (h2)
+        CHECK_EQ(SlotTypeColourCode(SentBurst(h2->packet).data(), 1).value_or(99), 5);
+    // a stream without header (EEEE call start) pins it too, and its synthesized terminator keeps it
+    auto start = v.Encode(Dmrd(0x10, 0x0a0b0c13, 1234567, 9002, 1, 123456));
+    CHECK(start.has_value());
+    v.SetColourCode(8);
+    auto st = v.SynthesizeTerm(1);
+    CHECK(st.has_value());
+    if (st)
+        CHECK_EQ(SlotTypeColourCode(SentBurst(st->packet).data(), 2).value_or(99), 5);
+}
+
+TEST(hytera_outbound_uncorrectable_emb_gets_its_position_lcss)
+{
+    // an EMB beyond correction keeps no nearest-codeword guess: PI 0 and the LCSS of the burst's position
+    CHyteraVoice v(PEER_ID);
+    v.SetColourCode(2);
+    const uint32_t stream = 0x0a0b0c14;
+    CHECK(v.Encode(Dmrd(0x21, stream)).has_value());
+    CHECK(v.Encode(Dmrd(0x10, stream)).has_value());
+    const uint8_t lcss[5] = {1, 3, 3, 2, 0};
+    for (uint8_t pos = 1; pos <= 5; pos++)
+    {
+        auto in = CaptureBurst(TS1_D);   // embedded LC present: the EMB is rewritten, not filled
+        in[13] ^= 0x0E;                  // bits 108..110: three EMB bit errors, beyond QR(16,7)
+        auto e = v.Encode(WithPayload(Dmrd(pos, stream), in));
+        CHECK(e.has_value());
+        if (!e)
+            continue;
+        const auto want = EmbBytes(2, false, lcss[pos - 1]);
+        CHECK_EQ(SentEmb(e->packet), Bytes(want.begin(), want.end()));
+    }
 }

@@ -87,7 +87,16 @@ bool CHyteraPlugin::Configure(CConfigure &cfg, const CIniSection &section)
 		// deviation from RYSEN's [HYTERA] stanzas: the colour code of what goes to a repeater before it has
 		// transmitted (RYSEN sends colour code 1 always)
 		else if (key == "ColourCode")
-			cfg.Set(HyteraKeys::colourcode, CConfigure::ParseUnsigned(value, "Hytera ColourCode", 0, 15, 1));
+		{
+			uint8_t cc = 1;
+			if (ParseColourCode(value, cc))
+				cfg.Set(HyteraKeys::colourcode, unsigned(cc));
+			else
+			{
+				std::cerr << err << "ColourCode: " << value << " is not a colour code 0-15" << std::endl;
+				rval = true;
+			}
+		}
 		else if (key.compare(0, 8, "Identity") == 0)
 		{
 			std::string error;
