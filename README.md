@@ -78,6 +78,8 @@ AllowedIds = 123456                # empty: every repeater
 TGs = auto                         # every module with [Modules] TG<M>, on TS2
 TG9001 = A,TS1
 Repeater123456 = TS1=9001;TS2=9002 # the static TGs of repeater 123456
+ColourCode = 1                     # before a repeater has transmitted
+ColourCode123456 = 3               # repeater 123456 always on colour code 3
 ```
 
 The keys are stored as `ipsc<Key>` in urfd's configuration.
@@ -102,12 +104,32 @@ The keys are stored as `ipsc<Key>` in urfd's configuration.
 | `Repeater<id> = TS1=<tg>[,<tg>];TS2=...` | none | the static TGs of repeater `<id>`, in the options syntax of hotspots; every TG must be in the TG map |
 | `BlockProtocols` | | protocols blocked to and from the repeaters, as for the other protocols |
 | `Debug` | false | logs the packets the master drops (XCMP/XNL, data, unknown opcodes) |
+| `ColourCode` | 1 | the colour code of what goes to a repeater until a clean field has arrived from it and none is configured for it, 0–15; anything else is an error |
+| `ColourCode<id> = <n>` | none | the colour code of repeater `<id>` (1–4294967295), 0–15, which wins over the learned one. A value outside 0–15 is an error, so is one ID twice (`ColourCode123456` and `ColourCode0123456` are the same ID) |
 
 A reload (SIGHUP) reads the TG map, the static TGs of the registered repeaters,
 `TalkerAlias`, `DynamicTimeout`, `FallbackDmrId`, `Debug` and the master's
-settings (key, allow lists, timeout) again. Repeaters that are no longer
-allowed are removed; a new `MasterId` removes all of them, and they register
-again with the new one.
+settings (key, allow lists, timeout, `ColourCode`, `ColourCode<id>`) again.
+Repeaters that are no longer allowed are removed; a new `MasterId` removes all
+of them, and they register again with the new one. A changed colour code takes
+effect without a new registration.
+
+Colour code: what goes to an IPSC repeater carries its colour code: the slot
+type byte of voice header and terminator, and the EMB byte of voice bursts B to
+F. IPSC carries both as the repeater decoded them, without their FEC; the AMBE
+bits stay as they are. The master learns the colour code per repeater from what
+it sends: the slot types of its headers and terminators (only when the data
+type fits and the LC passes its RS(12,9) check) and the EMBs of its voice
+bursts B to F (only with PI 0, the LCSS of the burst's position and not all
+zero). The first such field sets it; a change needs the new value in two
+consecutive fields, and is logged once. A call already going out keeps the
+colour code it began with. Until a clean field has arrived, `ColourCode` holds
+(default 1); `ColourCode<id>` fixes it and wins over a learned one (a mismatch
+is logged once). The learned value lives as long as the session: a
+re-registration from the same IP keeps it, a new session (after a timeout or a
+de-registration) starts from `ColourCode` again. The DMRD towards urfd stays on
+colour code 1. Tested against the simulator on colour code 3, not on a real
+repeater on another colour code than 1.
 
 A repeater's urfd callsign comes from the DMR ID database. A Hytera repeater's
 own callsign from RDAC comes before it, when urfd takes it as a callsign (3 to 7
@@ -214,12 +236,14 @@ takes effect without that.
 ## Admin
 
 - **Admin page**: the section "IPSC repeaters" lists the registered repeaters
-  with ID, callsign, address, mode, version, the modules of TS1 and TS2, and the
-  times of the registration and of the last keep-alive. Its remove button drops
+  with ID, callsign, address, mode, version, the modules of TS1 and TS2, the
+  colour code, and the times of the registration and of the last keep-alive. Its remove button drops
   a repeater; the repeater registers again on its own.
 - **Admin socket**: `ipsc_list` (the repeaters), `ipsc_drop` with `id`; `status`
   holds `ipsc_active`, `ipsc_version` and `ipsc_repeaters`, `tg_list` with
-  `"protocol": "ipsc"` the TG map.
+  `"protocol": "ipsc"` the TG map. A row has `colour_code` (what goes to the
+  repeater, 0–15; the page's column CC) and `colour_code_source` (`learned`,
+  `configured` or `default`) besides the fields of the page.
 - **Hytera**: the section "Hytera repeaters" lists ID, callsign, address,
   mode (`P2P` or `HMTP`), model, firmware, TX and RX frequency, the live RSSI of
   both slots, the modules of TS1 and TS2, the colour code and the times; its remove button drops
@@ -286,6 +310,7 @@ IPSC voice translator (`ipsc/IpscVoice.cpp`, from RYSEN `ipsc_voice.py`):
 - Outbound cadence: a slot sent late by less than a slot keeps the cadence, the next one is due 60 ms after this one was due. RYSEN counts 60 ms from every late callback, so the wake-up lateness adds up: the wire ran at some 62 ms a burst, slower than a real-time source, and a 40 s call lost 15 bursts to the delivery backlog bound. After a stall of a slot or more it still counts from now and never sends overdue slots back to back. The price: a slot late by L (under 60 ms) is followed by the next one after 60 ms − L, so from 30 ms of lateness on that burst moves up by more than half a slot (down to 1 ms at 59 ms), which RYSEN avoids on purpose; the wake-up lateness is normally 1–2 ms, and a repeater takes one early burst as jitter.
 - Outbound gaps: the first empty 60 ms slot waits up to one slot for its burst before it goes out as silence, so a source a little slower than real time or a burst late on the network slips the cadence instead. When the source falls further behind (its delay jumps by more than the buffered slots plus that wait: a hotspot on a mobile network, a tcd hiccup), silence slots go out, and the first burst after them re-anchors the call: it goes out at once in the next wire position, the cadence counts from it, and the later bursts follow it with an offset between their DMRD superframe position and the wire's, so the wire still runs A..F (a superframe with an offset takes the voice LC as embedded LC). The call stays one call (one HEAD, one call seq), and no burst is lost; the silence slots stay in it and the delay stays raised. The call ends only on urfd's TERM, or after 1.6 s without any burst (urfd's stream timeout) with a synthesized TERM. RYSEN sends silence at once, keeps a late burst at the head of the queue, where it blocks every later one, and ends the call after `MAX_SYNTH_BURSTS` (6) silence slots: a source with a delay jump of more than about 120 ms, or a slightly slow one, had its call cut in two and lost audio.
 - A voice header or terminator DMRD whose LC fails its RS(12,9) check is sent with the LC built from source and destination.
+- Colour code: RYSEN and ipsc2hbp send colour code 1 (the slot type byte `0x11`/`0x12` after the RS parity of header and terminator, the EMB byte of bursts B to F from the colour code 1 table) and read none. Here the slot type byte and the EMB byte go out on the session's colour code, pinned for each outbound stream, and the translator reports the colour code of a clean inbound field: a header or terminator whose data type fits and whose LC passes its RS(12,9) check, or the EMB byte of a burst B to F at a known superframe position with PI 0, the LCSS of that position and not all zero. The AMBE bits and the DMRD towards urfd stay as before.
 - RYSEN tests not ported, because they cover RYSEN's own announcements and alias: `encode_reflector_private_speech`, `reflector_session_drops_stale_talker_alias`, `encode_skips_alias_when_repeater_opts_out`, `begin_reflector_encode_session_keeps_call_seq`.
 
 IPSC master (`ipsc/IpscMaster.cpp`, from RYSEN `ipsc_master.py` and the session mapping of `ipsc_proxy.py`):
@@ -298,6 +323,7 @@ IPSC master (`ipsc/IpscMaster.cpp`, from RYSEN `ipsc_master.py` and the session 
 - No proxy messages (`PRIN`/`PRCL`), no selfcare, no ACL files and no `send_config`; `AllowedIds` and `AllowedIps` of the configuration stand in for the ACLs. XCMP/XNL, group and private data and unknown opcodes are dropped.
 - `Reconfigure` changes the allow lists, the timeout, the talker alias switch and the key at once; sessions that are no longer allowed are removed. A changed master ID removes every session (reason `reconfigured`), so no repeater sees two master IDs; the repeaters register again. A changed time slot rule applies to new sessions only.
 - `Drop` ends one session on the admin's request; RYSEN has no such command.
+- Colour code: each session learns the repeater's colour code from its clean fields (the first at once, a change on two consecutive fields, logged once) and sends on it; `[IPSC] ColourCode` holds before that and `ColourCode<id>` wins over a learned one. RYSEN sends colour code 1 to every repeater.
 - `MaxRepeaters` defaults to 64; RYSEN's `MAX_PEERS` defaults to 1 (one master per repeater behind `ipsc_proxy.py`), while this star topology serves many repeaters on one master.
 - Not ported from ipsc2hbp: RSSI, the silence substitution for bad voice and `check_call_timeouts`. urfd's stream timeout covers hanging inbound streams.
 

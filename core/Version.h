@@ -4,4 +4,4 @@
 // Licensed under the GNU General Public License v3 or later
 #pragma once
 
-#define REPEATER_PLUGIN_VERSION "0.3.1"
+#define REPEATER_PLUGIN_VERSION "0.3.2"

@@ -78,6 +78,8 @@ AllowedIds = 123456                # leer: jeder Repeater
 TGs = auto                         # jedes Modul mit [Modules] TG<M>, auf TS2
 TG9001 = A,TS1
 Repeater123456 = TS1=9001;TS2=9002 # die statischen TGs von Repeater 123456
+ColourCode = 1                     # bevor ein Repeater gesendet hat
+ColourCode123456 = 3               # Repeater 123456 immer auf Colour Code 3
 ```
 
 Die Schlüssel liegen als `ipsc<Key>` in urfds Konfiguration.
@@ -102,12 +104,33 @@ Die Schlüssel liegen als `ipsc<Key>` in urfds Konfiguration.
 | `Repeater<id> = TS1=<tg>[,<tg>];TS2=...` | keine | die statischen TGs von Repeater `<id>`, in der Options-Syntax der Hotspots; jede TG muss in der TG-Zuordnung stehen |
 | `BlockProtocols` | | Protokolle, die zu und von den Repeatern gesperrt sind, wie bei den anderen Protokollen |
 | `Debug` | false | protokolliert die Pakete, die der Master verwirft (XCMP/XNL, Daten, unbekannte Opcodes) |
+| `ColourCode` | 1 | der Colour Code dessen, was an einen Repeater geht, bis ein sauberes Feld von ihm angekommen ist und keiner für ihn eingestellt ist, 0–15; alles andere ist ein Fehler |
+| `ColourCode<id> = <n>` | keiner | der Colour Code von Repeater `<id>` (1–4294967295), 0–15, der den gelernten schlägt. Ein Wert außerhalb 0–15 ist ein Fehler, ebenso eine ID zweimal (`ColourCode123456` und `ColourCode0123456` sind dieselbe ID) |
 
 Ein Reload (SIGHUP) liest die TG-Zuordnung, die statischen TGs der angemeldeten
 Repeater, `TalkerAlias`, `DynamicTimeout`, `FallbackDmrId`, `Debug` und die
-Einstellungen des Masters (Schlüssel, Zulassungslisten, Timeout) neu ein.
-Repeater, die nicht mehr zugelassen sind, werden entfernt; eine neue `MasterId`
-entfernt alle, und sie melden sich mit der neuen wieder an.
+Einstellungen des Masters (Schlüssel, Zulassungslisten, Timeout, `ColourCode`,
+`ColourCode<id>`) neu ein. Repeater, die nicht mehr zugelassen sind, werden
+entfernt; eine neue `MasterId` entfernt alle, und sie melden sich mit der neuen
+wieder an. Ein geänderter Colour Code wirkt ohne neue Anmeldung.
+
+Colour Code: Was an einen IPSC-Repeater geht, trägt seinen Colour Code: das
+Slot-Type-Byte von Voice Header und Terminator und das EMB-Byte der
+Sprach-Bursts B bis F. IPSC trägt beide so, wie der Repeater sie decodiert hat,
+ohne ihre FEC; die AMBE-Bits bleiben, wie sie sind. Der Master lernt den Colour
+Code je Repeater aus dem, was dieser sendet: den Slot Types seiner Header und
+Terminatoren (nur wenn der Datentyp passt und das LC seine RS(12,9)-Prüfung
+besteht) und den EMBs seiner Sprach-Bursts B bis F (nur mit PI 0, dem LCSS der
+Position des Bursts und nicht ganz null). Das erste solche Feld setzt ihn; ein
+Wechsel braucht den neuen Wert in zwei aufeinanderfolgenden Feldern und wird
+einmal protokolliert. Ein Ruf, der schon hinausgeht, behält den Colour Code,
+mit dem er begann. Bis ein sauberes Feld angekommen ist, gilt `ColourCode`
+(Vorgabe 1); `ColourCode<id>` legt ihn fest und schlägt den gelernten (eine
+Abweichung wird einmal protokolliert). Der gelernte Wert lebt so lange wie die
+Sitzung: eine erneute Anmeldung von derselben IP behält ihn, eine neue Sitzung
+(nach einem Timeout oder einer Abmeldung) beginnt wieder mit `ColourCode`. Das
+DMRD Richtung urfd bleibt auf Colour Code 1. Gegen den Simulator auf Colour
+Code 3 getestet, nicht an einem echten Repeater mit anderem Colour Code als 1.
 
 Das urfd-Rufzeichen eines Repeaters kommt aus der DMR-ID-Datenbank. Das eigene
 Rufzeichen eines Hytera-Repeaters aus RDAC geht vor, wenn urfd es als
@@ -220,12 +243,14 @@ meldet sich neu an; ändert sich nur sein `CC<n>`, wirkt das ohne Neuanmeldung.
 
 - **Admin-Seite**: der Abschnitt "IPSC repeaters" listet die angemeldeten
   Repeater mit ID, Rufzeichen, Adresse, Modus, Version, den Modulen von TS1 und
-  TS2 und den Zeiten der Anmeldung und des letzten Keep-alive. Sein
+  TS2, dem Colour Code und den Zeiten der Anmeldung und des letzten Keep-alive. Sein
   Entfernen-Knopf wirft einen Repeater hinaus; der Repeater meldet sich von
   selbst wieder an.
 - **Admin-Socket**: `ipsc_list` (die Repeater), `ipsc_drop` mit `id`; `status`
   enthält `ipsc_active`, `ipsc_version` und `ipsc_repeaters`, `tg_list` mit
-  `"protocol": "ipsc"` die TG-Zuordnung.
+  `"protocol": "ipsc"` die TG-Zuordnung. Eine Zeile hat neben den Feldern der
+  Seite `colour_code` (was an den Repeater geht, 0–15; die Spalte CC der Seite)
+  und `colour_code_source` (`learned`, `configured` oder `default`).
 - **Hytera**: der Abschnitt "Hytera repeaters" listet ID, Rufzeichen, Adresse,
   Modus (`P2P` oder `HMTP`), Modell, Firmware, Sende- und Empfangsfrequenz, die
   Live-RSSI beider Slots, die Module von TS1 und TS2, den Colour Code und die Zeiten; sein
@@ -293,6 +318,7 @@ IPSC-Sprachübersetzer (`ipsc/IpscVoice.cpp`, aus RYSEN `ipsc_voice.py`):
 - Sendetakt: Ein Slot, der weniger als einen Slot zu spät hinausgeht, hält den Takt; der nächste ist 60 ms nach dem Soll-Zeitpunkt dieses Slots fällig. RYSEN zählt die 60 ms ab jedem verspäteten Callback, so summiert sich die Weckverspätung: Auf der Leitung kam rund alle 62 ms ein Burst, langsamer als eine Echtzeitquelle, und ein 40-s-Ruf verlor 15 Bursts an die Obergrenze des Ausgabepuffers. Nach einem Hänger von einem Slot oder mehr zählt er weiter ab jetzt und sendet nie überfällige Slots direkt hintereinander. Der Preis: Auf einen Slot, der L (unter 60 ms) zu spät hinausgeht, folgt der nächste nach 60 ms − L; ab 30 ms Verspätung rückt dieser Burst also um mehr als einen halben Slot vor (bis auf 1 ms bei 59 ms), was RYSEN mit Absicht vermeidet. Die Weckverspätung liegt normal bei 1–2 ms, und ein Repeater nimmt einen einzelnen frühen Burst als Jitter.
 - Ausgabe-Lücken: Der erste leere 60-ms-Slot wartet bis zu einen Slot auf seinen Burst, bevor er als Stille hinausgeht; eine etwas langsamere Quelle oder ein im Netz verspäteter Burst verschiebt so den Takt. Fällt die Quelle weiter zurück (ihre Verzögerung springt um mehr als die gepufferten Slots plus diese Wartezeit: ein Hotspot im Mobilfunk, ein Hänger von tcd), gehen Stille-Slots hinaus, und der erste Burst danach verankert den Ruf neu: Er geht sofort in der nächsten Position auf der Leitung hinaus, der Takt zählt ab ihm, und die späteren Bursts folgen ihm mit einem Versatz zwischen ihrer DMRD-Superframe-Position und der auf der Leitung, sodass die Leitung weiter A..F durchläuft (ein Superframe mit Versatz trägt das Voice-LC als Embedded LC). Der Ruf bleibt ein Ruf (ein HEAD, eine Call-Seq), kein Burst geht verloren; die Stille-Slots bleiben darin, und die Verzögerung bleibt erhöht. Der Ruf endet nur mit urfds TERM oder nach 1,6 s ohne jeden Burst (urfds Stream-Timeout) mit einem synthetisierten TERM. RYSEN sendet sofort Stille, lässt einen verspäteten Burst vorn in der Warteschlange stehen, wo er alle späteren aufhält, und beendet den Ruf nach `MAX_SYNTH_BURSTS` (6) Stille-Slots: Bei einem Verzögerungssprung von mehr als etwa 120 ms oder einer etwas langsamen Quelle riss der Ruf ab und verlor Audio.
 - Ein Voice-Header- oder Terminator-DMRD, dessen LC die RS(12,9)-Prüfung nicht besteht, geht mit dem LC aus Quelle und Ziel hinaus.
+- Colour Code: RYSEN und ipsc2hbp senden Colour Code 1 (das Slot-Type-Byte `0x11`/`0x12` nach der RS-Parität von Header und Terminator, das EMB-Byte der Bursts B bis F aus der Tabelle von Colour Code 1) und lesen keinen. Hier gehen Slot-Type-Byte und EMB-Byte auf dem Colour Code der Sitzung hinaus, je ausgehendem Stream festgehalten, und der Übersetzer meldet den Colour Code eines sauberen eingehenden Felds: ein Header oder Terminator, dessen Datentyp passt und dessen LC die RS(12,9)-Prüfung besteht, oder das EMB-Byte eines Bursts B bis F an bekannter Superframe-Position mit PI 0, dem LCSS dieser Position und nicht ganz null. Die AMBE-Bits und das DMRD Richtung urfd bleiben wie bisher.
 - Nicht portierte RYSEN-Tests, weil sie RYSENs eigene Ansagen und Aliase betreffen: `encode_reflector_private_speech`, `reflector_session_drops_stale_talker_alias`, `encode_skips_alias_when_repeater_opts_out`, `begin_reflector_encode_session_keeps_call_seq`.
 
 IPSC-Master (`ipsc/IpscMaster.cpp`, aus RYSEN `ipsc_master.py` und der Sitzungszuordnung von `ipsc_proxy.py`):
@@ -305,6 +331,7 @@ IPSC-Master (`ipsc/IpscMaster.cpp`, aus RYSEN `ipsc_master.py` und der Sitzungsz
 - Keine Proxy-Nachrichten (`PRIN`/`PRCL`), kein Selfcare, keine ACL-Dateien und kein `send_config`; `AllowedIds` und `AllowedIps` der Konfiguration ersetzen die ACLs. XCMP/XNL, Gruppen- und Einzeldaten und unbekannte Opcodes werden verworfen.
 - `Reconfigure` ändert Zulassungslisten, Timeout, Talker-Alias-Schalter und Schlüssel auf einmal; nicht mehr zugelassene Sitzungen werden entfernt. Eine geänderte Master-ID entfernt jede Sitzung (Grund `reconfigured`), damit kein Repeater zwei Master-IDs sieht; die Repeater melden sich neu an. Eine geänderte Zeitschlitz-Regel gilt nur für neue Sitzungen.
 - `Drop` beendet eine Sitzung auf Wunsch des Admins; RYSEN hat keinen solchen Befehl.
+- Colour Code: jede Sitzung lernt den Colour Code des Repeaters aus seinen sauberen Feldern (das erste sofort, ein Wechsel bei zwei aufeinanderfolgenden Feldern, einmal protokolliert) und sendet darauf; `[IPSC] ColourCode` gilt bis dahin, und `ColourCode<id>` schlägt einen gelernten. RYSEN sendet jedem Repeater Colour Code 1.
 - `MaxRepeaters` ist standardmäßig 64; RYSENs `MAX_PEERS` steht auf 1 (ein Master je Repeater hinter `ipsc_proxy.py`), während diese Sterntopologie viele Repeater an einem Master bedient.
 - Nicht von ipsc2hbp übernommen: RSSI, der Stille-Ersatz bei schlechter Sprache und `check_call_timeouts`. Das Stream-Timeout von urfd deckt hängende eingehende Streams ab.
 
