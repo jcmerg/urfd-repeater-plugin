@@ -12,7 +12,7 @@ database: urfd calls them N0CALL with that ID). DMRlink records a call on TG 900
 plays it back 2 s after its end: a hotspot call on 9002 comes back once more, so the tests
 that make one wait for that before the next test (wait_playback).
 
-test_reload_keeps_sessions needs run_ipsc.sh on the host (it applies the ini fragment and
+test_reload_keeps_sessions and test_colour_code_learned need run_ipsc.sh on the host (it applies the ini fragment and
 sends urfd-a the SIGHUP). Results: /e2e/out/results/ipsc/<test>.json (+ .wav).
 """
 import json
@@ -107,13 +107,13 @@ def callsign(dmrid):
 
 @contextmanager
 def peers(*specs):
-    """specs: (peer id, key) or a peer id (the group's key); all registered, all
-    deregistered and closed at the end."""
+    """specs: (peer id, key[, colour code]) or a peer id (the group's key, colour code 1); all
+    registered, all deregistered and closed at the end."""
     ps = []
     try:
         for s in specs:
-            pid, key = s if isinstance(s, tuple) else (s, KEY)
-            p = IpscPeer(HOST, PORT, pid, key)
+            pid, key, cc = (tuple(s) + (1,))[:3] if isinstance(s, tuple) else (s, KEY, 1)
+            p = IpscPeer(HOST, PORT, pid, key, cc=cc)
             ps.append(p)
             assert p.register(), f"peer {pid}: no MASTER_REG_REPLY"
         # the master hands the repeater to urfd in the same datagram; the admin list shows it
@@ -618,3 +618,56 @@ def test_reload_keeps_sessions():
     assert s is not None and s.meta["src_id"] == SRC_A, res
     assert q.get("ok") and q["coverage"] > 0.9, q
     assert q["pesq"] is not None and q["pesq"] >= loopback_pesq(pcm) - 0.1, q
+
+
+# ---------------------------------------------------------------- colour code
+
+def sent_colour_codes(c):
+    """The colour codes of what the master sent in a call: the slot type of the voice header and
+    terminator, the EMBs of bursts B..F."""
+    return {"head": c.head_cc, "term": c.term_cc, "emb": sorted(c.emb_ccs)}
+
+
+def test_colour_code_learned():
+    """[IPSC] ColourCode = 2 and the peer on colour code 3 (its voice header, terminator and the
+    EMBs of its bursts B..F). Before it has transmitted, a hotspot call reaches it on the
+    configured 2 and the admin lists colour code 2 from "default". After one call of its own the
+    master has learned 3 (logged once), lists it as "learned", and the next hotspot call reaches
+    it on 3."""
+    pcm = fixture(2)
+    frames = encode_pcm(pcm)
+    res = {}
+    assert reload_urfd("[IPSC]\nColourCode = 2\n"), "run_ipsc.sh did not reload urfd-a"
+    try:
+        time.sleep(1.0)
+        with peers((PEER_A, KEY, 3)) as (p,), hotspot(HOTSPOT, "A") as hs:
+            log0 = len(urfd_log().splitlines())
+            row_before = repeaters().get(PEER_A)
+            p.clear()
+            hs.send_pcm(pcm)
+            before = p.calls_received(timeout=10, quiet=1.5)
+            time.sleep(HOLD)
+            p.send_call(SRC_A, 9001, 1, frames)
+            time.sleep(HOLD)
+            row_after = repeaters().get(PEER_A)
+            p.clear()
+            hs.send_pcm(pcm)
+            after = p.calls_received(timeout=10, quiet=1.5)
+            time.sleep(HOLD)
+        learned = [l for l in urfd_log().splitlines()[log0:] if f"repeater {PEER_A} is on colour code" in l]
+        mine_before = [c for c in before if c.src == HOTSPOT and c.frames]
+        mine_after = [c for c in after if c.src == HOTSPOT and c.frames]
+        res = {"row_before": row_before, "row_after": row_after, "log": learned,
+               "before": [call_summary(c) | {"cc": sent_colour_codes(c)} for c in before],
+               "after": [call_summary(c) | {"cc": sent_colour_codes(c)} for c in after]}
+        save("colour_code_learned", res)
+    finally:
+        reload_urfd("[IPSC]\nColourCode = -\n")
+        time.sleep(1.0)
+    assert row_before and row_before["colour_code"] == 2 and row_before["colour_code_source"] == "default", res
+    assert mine_before and mine_before[0].head and mine_before[0].term, res
+    assert sent_colour_codes(mine_before[0]) == {"head": 2, "term": 2, "emb": [2]}, res
+    assert row_after and row_after["colour_code"] == 3 and row_after["colour_code_source"] == "learned", res
+    assert len(learned) == 1 and "colour code 3" in learned[0], res
+    assert mine_after and mine_after[0].head and mine_after[0].term, res
+    assert sent_colour_codes(mine_after[0]) == {"head": 3, "term": 3, "emb": [3]}, res

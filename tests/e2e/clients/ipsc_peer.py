@@ -19,7 +19,9 @@ What it adds (fake_ipsc_peer.py sends zeroed bursts and only prints what it rece
 - private calls (PRIVATE_VOICE);
 - a receive thread that collects the calls the master sends (Call: source, destination, slot,
   header, terminator, AMBE frames, arrival times, the talker alias of the embedded LC);
-- keep-alives every 5 s from a thread, which a test can stop (a repeater that goes silent).
+- keep-alives every 5 s from a thread, which a test can stop (a repeater that goes silent);
+- a colour code (cc): the slot type byte of its voice header and terminator and the EMB byte of
+  its bursts B..F carry it, and each received call notes the colour codes the master sent.
 
 The DMR helpers (bit packing, LC parity, embedded LC, talker alias) are the suite's
 (clients.dmr, clients.ambe49).
@@ -69,8 +71,14 @@ PEER_FLAGS = b"\x00\x00\x00\x1C"
 LC_PRE = bytes([0x80, 0x00, 0x0A, 0x80, 0x0A, 0x00, 0x60])
 VOICE_LC_HEADER_CRC_MASK = 0x96
 TERMINATOR_WITH_LC_CRC_MASK = 0x99
-# EMB of bursts B..E (colour code 1, PI 0), whose first byte goes after the fragment
-EMB_FIRST = [0x13, 0x17, 0x17, 0x15]
+# LCSS of bursts B..F: the EMB byte after the fragment (B..D), after the LC repeat (E) and at the
+# end of F is colour code << 4 | PI << 3 | LCSS << 1, the first EMB byte without its parity
+EMB_LCSS = [1, 3, 3, 2, 0]
+
+
+def emb_byte(cc, pos):
+    """The IPSC EMB byte of burst pos 1..5 (B..F) on colour code cc, PI 0 (0x12 0x16 0x16 0x14 0x10 on 1)."""
+    return (cc << 4) | (EMB_LCSS[pos - 1] << 1)
 
 GV_CTRL_SYNC = 0x40           # control byte: burst A
 
@@ -129,6 +137,9 @@ class Call:
     talker_alias: str = None
     emb_voice_lcs: list = field(default_factory=list)   # (src, dst) of the embedded voice LCs
     master_id: int = 0
+    head_cc: int = None           # colour code of the slot type byte of the voice header
+    term_cc: int = None           # and of the terminator
+    emb_ccs: set = field(default_factory=set)   # colour codes of the EMB bytes of bursts B..F
 
 
 class IpscPeer:
@@ -141,7 +152,8 @@ class IpscPeer:
         p.deregister(); p.close()
     """
 
-    def __init__(self, host, port, peer_id, key, local_port=0, keepalive=True):
+    def __init__(self, host, port, peer_id, key, local_port=0, keepalive=True, cc=1):
+        self.cc = cc                       # the colour code of what this repeater transmits
         self.host, self.port = host, port
         self.addr = (host, port)
         self.peer_id = peer_id
@@ -263,7 +275,7 @@ class IpscPeer:
         rtp_ts = random.randint(0, 0x7FFFFFFF)
         pkts = []
         head = (bytes([VOICE_HEAD]) + LC_PRE + full_lc(lc, VOICE_LC_HEADER_CRC_MASK)
-                + bytes([0x00, 0x11, 0x00, 0x00]))
+                + bytes([0x00, (self.cc << 4) | 0x01, 0x00, 0x00]))
         for _ in range(heads):
             pkts.append(("head", self._header(opcode, src, tg, ts, 0, 0xDD, rtp_ts, private) + head))
         frames = list(ambe_frames)
@@ -282,17 +294,17 @@ class IpscPeer:
                 body = bytes([vtype, 0x14, GV_CTRL_SYNC]) + ambe
             elif n == 4:
                 frag = from_bits(emb[96:128])
-                body = bytes([vtype, 0x22, 0x16]) + ambe + frag + lc + bytes([0x14])
+                body = bytes([vtype, 0x22, 0x16]) + ambe + frag + lc + bytes([emb_byte(self.cc, n)])
             elif n == 5:
-                body = bytes([vtype, 0x19, 0x06]) + ambe + bytes([0, 0, 0, 0, 0x10])
+                body = bytes([vtype, 0x19, 0x06]) + ambe + bytes([0, 0, 0, 0, emb_byte(self.cc, n)])
             else:
                 frag = from_bits(emb[(n - 1) * 32:n * 32])
-                body = bytes([vtype, 0x19, 0x06]) + ambe + frag + bytes([EMB_FIRST[n - 1] & 0xFE])
+                body = bytes([vtype, 0x19, 0x06]) + ambe + frag + bytes([emb_byte(self.cc, n)])
             rtp_ts = (rtp_ts + 480) & 0xFFFFFFFF
             pkts.append(("voice", self._header(opcode, src, tg, ts, 0, 0x5D, rtp_ts, private) + body))
         if term:
             body = (bytes([VOICE_TERM]) + LC_PRE + full_lc(lc, TERMINATOR_WITH_LC_CRC_MASK)
-                    + bytes([0x00, 0x12, 0x00, 0x00]))
+                    + bytes([0x00, (self.cc << 4) | 0x02, 0x00, 0x00]))
             pkts.append(("term", self._header(opcode, src, tg, ts, END_MSK, 0x5E, rtp_ts, private) + body))
         return pkts
 
@@ -416,6 +428,8 @@ class IpscPeer:
                 lc = parse_lc(p[38:47]) if len(p) >= 50 else {}
                 c = Call(src=src, dst=dst, ts=ts, private=private, call_seq=call_seq, head=True, heads=1,
                          head_lc=lc, t_start=now, t_end=now, master_id=int.from_bytes(p[1:5], "big"))
+                if len(p) >= 54:
+                    c.head_cc = p[51] >> 4
                 self.cur[ts] = c
                 self.collectors[ts] = (EmbeddedCollector(), {})
                 self.pos[ts] = 0
@@ -426,6 +440,8 @@ class IpscPeer:
                              master_id=int.from_bytes(p[1:5], "big"))
                 c.term = True
                 c.t_end = now
+                if len(p) >= 54:
+                    c.term_cc = p[51] >> 4
                 self.calls.append(c)
                 self.cur[ts] = None
                 return
@@ -449,6 +465,8 @@ class IpscPeer:
             c.arrivals.append(now)
             c.bursts.append(ctrl)
             c.t_end = now
+            if n >= 1 and p[31] in (0x19, 0x22) and 31 + p[31] < len(p):
+                c.emb_ccs.add(p[31 + p[31]] >> 4)
             if 1 <= n <= 4 and len(p) >= 56:
                 coll, ta = self.collectors[ts]
                 lcss = 1 if n == 1 else (2 if n == 4 else 3)
