@@ -1,0 +1,11 @@
+# The playback repeater of group hytera: clients/hytera_repeater.py in its CLI playback mode,
+# Hytera repeater 123458 at .42 of the stack's network (run_hytera.sh). Build context: the
+# plugin's tests/ directory (docker build -f e2e/Dockerfile.hytera tests), so that RYSEN's
+# captures in tests/vectors/hytera come along. Standard library only.
+FROM python:3.12-slim
+
+COPY e2e/clients/hytera_repeater.py /sim/hytera_repeater.py
+COPY vectors/hytera/ /vectors/
+ENV HYTERA_VECTORS=/vectors
+WORKDIR /sim
+ENTRYPOINT ["python3", "-u", "/sim/hytera_repeater.py", "--playback"]
