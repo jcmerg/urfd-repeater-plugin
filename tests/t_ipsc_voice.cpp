@@ -1803,3 +1803,23 @@ TEST(ipsc_outbound_colour_code_pinned_per_stream)
         if (CcOffset(p))
             CHECK_EQ(p[CcOffset(p)] >> 4, 7);
 }
+
+TEST(ipsc_encode_pins_a_headerless_stream)
+{
+    CIpscVoice tr(MASTER_ID);
+    tr.SetColourCode(7);
+    auto a = tr.Encode(VoiceDmrd(0, 0x40));
+    tr.SetColourCode(8);
+    auto b = tr.Encode(VoiceDmrd(1, 0x41));
+    auto t = tr.Encode(TermDmrd());
+    CHECK(a && b && t);
+    if (!a || !b || !t)
+        return;
+    CHECK_EQ((*b)[CcOffset(*b)] >> 4, 7);
+    CHECK_EQ((*t)[51], 0x72);
+    // the next stream without a header opens on the colour code in use now
+    auto c = tr.Encode(VoiceDmrd(1, 0x42));
+    CHECK(c.has_value());
+    if (c)
+        CHECK_EQ((*c)[CcOffset(*c)] >> 4, 8);
+}

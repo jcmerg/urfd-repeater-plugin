@@ -268,11 +268,14 @@ void CIpscMaster::OnVoice(const uint8_t *p, size_t n, const SAddr &from, bool pr
 
     std::optional<uint8_t> cc;
     auto d = s.voice->Translate(p, n, ts, burstType, privateCall, peerId, &cc);
-    // deviation from ipsc_master.py: the colour code of a clean field teaches the session (RYSEN reads none)
+    // deviation from ipsc_master.py: the colour code of a clean field teaches the session (RYSEN reads none). A
+    // header or terminator (its LC RS(12,9)-valid) sets the first value at once; an EMB byte, without any FEC,
+    // only when the next clean field agrees
     if (cc)
     {
+        const bool trusted = burstType == VOICE_HEAD || burstType == VOICE_TERM;
         const std::string line = s.LearnFromField(*cc, ConfiguredColourCode(m_Cfg, peerId), m_Cfg.colourCode,
-                                                  "repeater " + std::to_string(peerId));
+                                                  "repeater " + std::to_string(peerId), trusted);
         s.voice->SetColourCode(s.colourCode);
         if (!line.empty())
             m_Ev.Info(line);

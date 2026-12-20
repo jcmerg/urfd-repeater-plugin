@@ -312,7 +312,7 @@ void CIpscVoice::InitOutboundDeliveryState()
         m_DelRtpTs[ts] = 0;
         m_DelPrivate[ts] = false;
         m_DelEmbSrc[ts] = EMB_UNDECIDED;
-        m_DelCc[ts] = m_ColourCode;
+        m_DelCc[ts].reset();
     }
     m_DelStreamCtr = 0;
 }
@@ -688,7 +688,8 @@ void CIpscVoice::DeliverSlot(int ts, Clock now)
     // has a silence slot with a null one anyway
     const Frag dmrdEmb = queued && m_DelPosOffset[ts] == 0 ? queued->emb : Frag{};
     const Bytes payload = BuildSlotVoicePayload(ts, pos, queued ? queued->ambe : AmbeSilenceIpsc(),
-                                                TxEmb(m_DelEmbSrc[ts], m_DelEmbLc[ts], pos, dmrdEmb), lc, m_DelCc[ts]);
+                                                TxEmb(m_DelEmbSrc[ts], m_DelEmbLc[ts], pos, dmrdEmb), lc,
+                                                m_DelCc[ts].value_or(m_ColourCode));
     m_DelRtpTs[ts] += 480;
     const auto rtp = NextRtpHdr(ts, 0x5d);
     Send(BuildVoice(OutboundOpcode(ts), src, dst, callInfo, rtp, payload, m_DelStreamId[ts], m_DelPrivate[ts]));
@@ -705,7 +706,7 @@ Bytes CIpscVoice::BuildTermPacket(int ts, const Lc &lc, uint32_t src, uint32_t d
 {
     const uint8_t callInfo = ts == 2 ? (END_MSK | TS_CALL_MSK) : END_MSK;
     Bytes payload{VOICE_TERM};
-    AppendIpscVoicePayload(payload, lc, VOICE_TERM, m_DelCc[ts]);
+    AppendIpscVoicePayload(payload, lc, VOICE_TERM, m_DelCc[ts].value_or(m_ColourCode));
     const auto rtp = NextRtpHdr(ts, 0x5e);
     return BuildVoice(OutboundOpcode(ts), src, dst, callInfo, rtp, payload, m_DelStreamId[ts], m_DelPrivate[ts]);
 }
@@ -772,6 +773,7 @@ void CIpscVoice::ClearDeliveryTs(int ts)
     m_DelEmbLc[ts].reset();
     m_DelPrivate[ts] = false;
     m_DelEmbSrc[ts] = EMB_UNDECIDED;
+    m_DelCc[ts].reset();
 }
 
 // deviation from ipsc_voice.py: handle_outbound returns the HEAD (and an unbuffered TERM) for the caller to
@@ -819,7 +821,7 @@ void CIpscVoice::HandleOutbound(const SDmrd &d, Clock now)
         }
         const uint8_t callInfo = ts == 2 ? TS_CALL_MSK : 0x00;
         Bytes payload{VOICE_HEAD};
-        AppendIpscVoicePayload(payload, lc, VOICE_HEAD, m_DelCc[ts]);
+        AppendIpscVoicePayload(payload, lc, VOICE_HEAD, *m_DelCc[ts]);
         const auto rtp = NextRtpHdr(ts, 0xdd);
         Send(BuildVoice(OutboundOpcode(ts), d.src, d.dst, callInfo, rtp, payload, m_DelStreamId[ts], privateCall));
         return;
@@ -911,7 +913,7 @@ std::optional<Bytes> CIpscVoice::Encode(const SDmrd &d)
         m_DelCc[ts] = m_ColourCode;
         const uint8_t callInfo = ts == 2 ? TS_CALL_MSK : 0x00;
         Bytes payload{VOICE_HEAD};
-        AppendIpscVoicePayload(payload, lc, VOICE_HEAD, m_DelCc[ts]);
+        AppendIpscVoicePayload(payload, lc, VOICE_HEAD, *m_DelCc[ts]);
         const auto rtp = NextRtpHdr(ts, 0xdd);
         return BuildVoice(privateCall ? PRIVATE_VOICE : GROUP_VOICE, d.src, d.dst, callInfo, rtp, payload,
                           m_DelStreamId[ts], privateCall);
@@ -922,7 +924,7 @@ std::optional<Bytes> CIpscVoice::Encode(const SDmrd &d)
         const Lc lc = DecodeLcFromDmrd(d);
         const uint8_t callInfo = ts == 2 ? (END_MSK | TS_CALL_MSK) : END_MSK;
         Bytes payload{VOICE_TERM};
-        AppendIpscVoicePayload(payload, lc, VOICE_TERM, m_DelHbpStream[ts] ? m_DelCc[ts] : m_ColourCode);
+        AppendIpscVoicePayload(payload, lc, VOICE_TERM, m_DelCc[ts].value_or(m_ColourCode));
         const auto rtp = NextRtpHdr(ts, 0x5e);
         Bytes pkt = BuildVoice(OutboundOpcode(ts), d.src, d.dst, callInfo, rtp, payload, m_DelStreamId[ts],
                                m_DelPrivate[ts]);
@@ -944,8 +946,10 @@ std::optional<Bytes> CIpscVoice::Encode(const SDmrd &d)
         }
         if (privateCall)
             m_DelPrivate[ts] = true;
-        const Bytes payload = BuildSlotVoicePayload(ts, pos, ExtractAmbeFromDmrd(d.payload), emb, lc,
-                                                    m_DelHbpStream[ts] ? m_DelCc[ts] : m_ColourCode);
+        // a stream without a header pins its colour code at its first burst
+        if (!m_DelCc[ts])
+            m_DelCc[ts] = m_ColourCode;
+        const Bytes payload = BuildSlotVoicePayload(ts, pos, ExtractAmbeFromDmrd(d.payload), emb, lc, *m_DelCc[ts]);
         const uint8_t callInfo = ts == 2 ? TS_CALL_MSK : 0x00;
         if (pos == 0)
             m_DelRtpTs[ts] = 0;

@@ -104,7 +104,7 @@ The keys are stored as `ipsc<Key>` in urfd's configuration.
 | `Repeater<id> = TS1=<tg>[,<tg>];TS2=...` | none | the static TGs of repeater `<id>`, in the options syntax of hotspots; every TG must be in the TG map |
 | `BlockProtocols` | | protocols blocked to and from the repeaters, as for the other protocols |
 | `Debug` | false | logs the packets the master drops (XCMP/XNL, data, unknown opcodes) |
-| `ColourCode` | 1 | the colour code of what goes to a repeater until a clean field has arrived from it and none is configured for it, 0–15; anything else is an error |
+| `ColourCode` | 1 | the colour code of what goes to a repeater until the master has learned one from it and none is configured for it, 0–15; anything else is an error |
 | `ColourCode<id> = <n>` | none | the colour code of repeater `<id>` (1–4294967295), 0–15, which wins over the learned one. A value outside 0–15 is an error, so is one ID twice (`ColourCode123456` and `ColourCode0123456` are the same ID) |
 
 A reload (SIGHUP) reads the TG map, the static TGs of the registered repeaters,
@@ -121,9 +121,11 @@ bits stay as they are. The master learns the colour code per repeater from what
 it sends: the slot types of its headers and terminators (only when the data
 type fits and the LC passes its RS(12,9) check) and the EMBs of its voice
 bursts B to F (only with PI 0, the LCSS of the burst's position and not all
-zero). The first such field sets it; a change needs the new value in two
-consecutive fields, and is logged once. A call already going out keeps the
-colour code it began with. Until a clean field has arrived, `ColourCode` holds
+zero). A header or terminator sets the first value at once, an EMB only when
+the next clean field agrees (IPSC carries the EMB without any FEC); a change
+needs the new value in two consecutive fields, and is logged once. A call
+already going out keeps the colour code it began with. Until the master has
+learned one, `ColourCode` holds
 (default 1); `ColourCode<id>` fixes it and wins over a learned one (a mismatch
 is logged once). The learned value lives as long as the session: a
 re-registration from the same IP keeps it, a new session (after a timeout or a
@@ -323,7 +325,7 @@ IPSC master (`ipsc/IpscMaster.cpp`, from RYSEN `ipsc_master.py` and the session 
 - No proxy messages (`PRIN`/`PRCL`), no selfcare, no ACL files and no `send_config`; `AllowedIds` and `AllowedIps` of the configuration stand in for the ACLs. XCMP/XNL, group and private data and unknown opcodes are dropped.
 - `Reconfigure` changes the allow lists, the timeout, the talker alias switch and the key at once; sessions that are no longer allowed are removed. A changed master ID removes every session (reason `reconfigured`), so no repeater sees two master IDs; the repeaters register again. A changed time slot rule applies to new sessions only.
 - `Drop` ends one session on the admin's request; RYSEN has no such command.
-- Colour code: each session learns the repeater's colour code from its clean fields (the first at once, a change on two consecutive fields, logged once) and sends on it; `[IPSC] ColourCode` holds before that and `ColourCode<id>` wins over a learned one. RYSEN sends colour code 1 to every repeater.
+- Colour code: each session learns the repeater's colour code from its clean fields (a header or terminator sets the first value at once, an EMB only when the next clean field agrees; a change on two consecutive fields, logged once) and sends on it; `[IPSC] ColourCode` holds before that and `ColourCode<id>` wins over a learned one. RYSEN sends colour code 1 to every repeater.
 - `MaxRepeaters` defaults to 64; RYSEN's `MAX_PEERS` defaults to 1 (one master per repeater behind `ipsc_proxy.py`), while this star topology serves many repeaters on one master.
 - Not ported from ipsc2hbp: RSSI, the silence substitution for bad voice and `check_call_timeouts`. urfd's stream timeout covers hanging inbound streams.
 

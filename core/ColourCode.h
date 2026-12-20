@@ -63,8 +63,8 @@ enum class EColourSource { DEFAULT, LEARNED, CONFIGURED };
 const char *ColourSourceText(EColourSource s);   // "default", "learned", "configured"
 
 // the colour code of a repeater's session: what goes to it, and the one its clean fields carry. Learning rules:
-// the first clean value is learned at once; a change of a learned value needs the new value in two consecutive
-// clean fields (a clean field with the learned value resets the count, a third value replaces the pending one);
+// the first value from a trusted field at once, from an untrusted one on two consecutive fields; a change of a
+// learned value needs the new value in two consecutive clean fields (a clean field with the learned value resets the count, a third value replaces the pending one);
 // a configured value wins over a learned one. The caller passes clean fields only, never an all-zero one
 struct SColourCodeState
 {
@@ -76,10 +76,13 @@ struct SColourCodeState
 
     // colourCode and colourSource: configured, else the learned value, else the default
     void ApplyColourSource(std::optional<uint8_t> configured, uint8_t deflt);
-    // one clean field's colour code. Returns the line to log, empty for none: "<who> is on colour code N (learned)"
+    // one clean field's colour code; trusted: a field whose check makes a wrong value unlikely enough to learn it
+    // alone (an FEC-clean Hytera field, an IPSC header or terminator with an RS(12,9)-valid LC), untrusted: an
+    // IPSC EMB byte, which has no FEC. Returns the line to log, empty for none: "<who> is on colour code N (learned)"
     // when the colour code in use changes, "<who> transmits on colour code N, configured C kept" once per learned
     // value that differs from a configured one
-    std::string LearnFromField(uint8_t cc, std::optional<uint8_t> configured, uint8_t deflt, const std::string &who);
+    std::string LearnFromField(uint8_t cc, std::optional<uint8_t> configured, uint8_t deflt, const std::string &who,
+                               bool trusted = true);
     // the session starts again: nothing learned (ApplyColourSource follows)
     void ForgetLearnedColourCode();
 };

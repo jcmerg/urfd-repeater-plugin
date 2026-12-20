@@ -643,3 +643,53 @@ TEST(ipsc_colour_code_configured_wins)
     CHECK_EQ(std::string(ColourSourceText(Sess(m, RPT_B)->colourSource)), std::string("configured"));
     CHECK_EQ(m.Sessions().size(), size_t(2));   // no session ended
 }
+
+TEST(ipsc_colour_code_late_entry_needs_two_agreeing_embs)
+{
+    // a call entered late (no header) on colour code 3: the late-entry burst E, then F, A, B .. as the lateentry
+    // capture has them, their EMB bytes on colour code 3
+    const auto lines = ReadLines("lateentry_ipsc_in.txt");
+    const uint8_t lcss[] = {1, 3, 3, 2, 0};
+    auto recoloured = [&](size_t i, int pos) {
+        Bytes b = AsFrom(lines[i], RPT_A);
+        if (pos >= 1)
+            b[31 + b[31]] = uint8_t(3 << 4 | lcss[pos - 1] << 1);
+        return b;
+    };
+    CFake ev;
+    CIpscMaster m(Cfg(), ev);
+    const SAddr a{IP_A, 50000};
+    Register(m, RPT_A, a);
+    const SIpscSession *s = Sess(m, RPT_A);
+    if (!s)
+        return;
+    // lines 14 (E with the voice LC repeat) and 15 (F): the first clean EMB is only pending
+    Feed(m, recoloured(14, 4), a, 1.0);
+    CHECK(!ev.dmrds.empty());   // the stream was entered
+    CHECK(!s->learnedColourCode);
+    CHECK(s->pendingColourCode == uint8_t(3));
+    CHECK_EQ(s->colourCode, 1);
+    CHECK(ev.info.empty());
+    // the next clean EMB agrees: learned
+    Feed(m, recoloured(15, 5), a, 1.06);
+    CHECK(s->learnedColourCode == uint8_t(3));
+    CHECK_EQ(s->colourCode, 3);
+    CHECK_EQ(ev.info.size(), size_t(1));
+
+    // a fresh session: one stray EMB (colour code 0 at burst D, as the synclost capture shows) teaches nothing
+    CFake ev2;
+    CIpscMaster m2(Cfg(), ev2);
+    Register(m2, RPT_A, a);
+    Feed(m2, recoloured(14, 4), a, 1.0);         // E on 3: pending
+    Bytes stray = AsFrom(lines[15], RPT_A);     // F
+    stray[31 + stray[31]] = 0x00;               // zero: no field at all
+    Feed(m2, stray, a, 1.06);
+    Bytes b = AsFrom(lines[17], RPT_A);         // B of the next superframe (A at line 16)
+    Feed(m2, AsFrom(lines[16], RPT_A), a, 1.12);
+    b[31 + b[31]] = uint8_t(0 << 4 | 1 << 1);   // a stray CC 0 replaces the pending 3
+    Feed(m2, b, a, 1.18);
+    const SIpscSession *s2 = Sess(m2, RPT_A);
+    CHECK(s2 && !s2->learnedColourCode);
+    CHECK(s2 && s2->colourCode == 1);
+    CHECK(ev2.info.empty());
+}

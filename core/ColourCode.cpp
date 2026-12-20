@@ -215,15 +215,16 @@ void SColourCodeState::ApplyColourSource(std::optional<uint8_t> configured, uint
 }
 
 std::string SColourCodeState::LearnFromField(uint8_t cc, std::optional<uint8_t> configured, uint8_t deflt,
-                                             const std::string &who)
+                                             const std::string &who, bool trusted)
 {
     if (learnedColourCode == cc)
     {
         pendingColourCode.reset();   // the learned value again: a stray field before it does not count
         return std::string();
     }
-    // the first value is learned at once; a change needs the new value in two consecutive clean fields
-    if (learnedColourCode && pendingColourCode != cc)
+    // the first value from a trusted field at once, from an untrusted one on two consecutive fields; a change
+    // needs the new value in two consecutive clean fields
+    if ((learnedColourCode || !trusted) && pendingColourCode != cc)
     {
         pendingColourCode = cc;
         return std::string();

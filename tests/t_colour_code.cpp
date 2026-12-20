@@ -289,3 +289,32 @@ TEST(colour_code_state_learning_rules)
     CHECK_EQ(c.LearnFromField(2, uint8_t(2), 1, "r"), std::string());   // learned 2 = configured: no line
     CHECK(c.learnedColourCode == uint8_t(2));
 }
+
+TEST(colour_code_state_untrusted_first_value)
+{
+    // a field without FEC (an IPSC EMB) never sets the first value alone
+    SColourCodeState s;
+    CHECK_EQ(s.LearnFromField(3, std::nullopt, 1, "r", false), std::string());
+    CHECK(!s.learnedColourCode);
+    CHECK(s.pendingColourCode == uint8_t(3));
+    CHECK_EQ(s.colourCode, 1);
+    CHECK(s.colourSource == EColourSource::DEFAULT);
+    CHECK_EQ(s.LearnFromField(3, std::nullopt, 1, "r", false), std::string("r is on colour code 3 (learned)"));
+    CHECK(s.learnedColourCode == uint8_t(3));
+    CHECK(!s.pendingColourCode);
+
+    // a stray untrusted value, then a trusted header: the header's value at once
+    SColourCodeState t;
+    CHECK_EQ(t.LearnFromField(0, std::nullopt, 1, "r", false), std::string());
+    CHECK_EQ(t.LearnFromField(5, std::nullopt, 1, "r", true), std::string("r is on colour code 5 (learned)"));
+    CHECK(t.learnedColourCode == uint8_t(5));
+    CHECK(!t.pendingColourCode);
+
+    // two different untrusted values: the second replaces the pending one, nothing learned
+    SColourCodeState u;
+    u.LearnFromField(2, std::nullopt, 1, "r", false);
+    u.LearnFromField(4, std::nullopt, 1, "r", false);
+    CHECK(!u.learnedColourCode);
+    CHECK(u.pendingColourCode == uint8_t(4));
+    CHECK_EQ(u.LearnFromField(4, std::nullopt, 1, "r", false), std::string("r is on colour code 4 (learned)"));
+}

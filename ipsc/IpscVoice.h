@@ -29,7 +29,9 @@ Clock PacedNextDeadline(Clock previous, Clock now);
 // EMB of bursts B..F (colour code << 4 | PI << 3 | LCSS << 1) as their last byte. Clean is: a header or terminator
 // of the extended layout whose data type is its own and whose LC passes its RS(12,9) check; a burst at a known
 // superframe position pos (1..5 for B..F) whose EMB byte has PI 0, the LCSS of that position, a clear low bit,
-// and is not zero. Neither RYSEN nor ipsc2hbp reads a colour code
+// and is not zero. The RS(12,9) check covers the LC only, not the slot type byte [51]: that byte is taken because a
+// header whose LC arrived intact was received well, and the repeater decoded the slot type's Golay(20,8) before
+// it. Neither RYSEN nor ipsc2hbp reads a colour code
 std::optional<uint8_t> IpscInboundColourCode(const uint8_t *p, size_t n, uint8_t burstType, int pos);
 
 // the IPSC EMB byte of burst pos 1..5 (B..F) on colour code cc, PI 0: the first byte of the QR(16,7) EMB without
@@ -149,7 +151,7 @@ private:
     std::array<uint32_t, 3> m_DelRtpTs{};
     std::array<bool, 3> m_DelPrivate{};
     std::array<int, 3> m_DelEmbSrc{};
-    std::array<uint8_t, 3> m_DelCc{};                    // the colour code of the stream, pinned when it opens
+    std::array<std::optional<uint8_t>, 3> m_DelCc;       // the colour code of the stream, pinned when it opens
     uint8_t m_DelStreamCtr = 0;
 
     std::mt19937 m_Rng;

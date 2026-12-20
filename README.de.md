@@ -104,7 +104,7 @@ Die Schlüssel liegen als `ipsc<Key>` in urfds Konfiguration.
 | `Repeater<id> = TS1=<tg>[,<tg>];TS2=...` | keine | die statischen TGs von Repeater `<id>`, in der Options-Syntax der Hotspots; jede TG muss in der TG-Zuordnung stehen |
 | `BlockProtocols` | | Protokolle, die zu und von den Repeatern gesperrt sind, wie bei den anderen Protokollen |
 | `Debug` | false | protokolliert die Pakete, die der Master verwirft (XCMP/XNL, Daten, unbekannte Opcodes) |
-| `ColourCode` | 1 | der Colour Code dessen, was an einen Repeater geht, bis ein sauberes Feld von ihm angekommen ist und keiner für ihn eingestellt ist, 0–15; alles andere ist ein Fehler |
+| `ColourCode` | 1 | der Colour Code dessen, was an einen Repeater geht, bis der Master einen von ihm gelernt hat und keiner für ihn eingestellt ist, 0–15; alles andere ist ein Fehler |
 | `ColourCode<id> = <n>` | keiner | der Colour Code von Repeater `<id>` (1–4294967295), 0–15, der den gelernten schlägt. Ein Wert außerhalb 0–15 ist ein Fehler, ebenso eine ID zweimal (`ColourCode123456` und `ColourCode0123456` sind dieselbe ID) |
 
 Ein Reload (SIGHUP) liest die TG-Zuordnung, die statischen TGs der angemeldeten
@@ -121,10 +121,12 @@ ohne ihre FEC; die AMBE-Bits bleiben, wie sie sind. Der Master lernt den Colour
 Code je Repeater aus dem, was dieser sendet: den Slot Types seiner Header und
 Terminatoren (nur wenn der Datentyp passt und das LC seine RS(12,9)-Prüfung
 besteht) und den EMBs seiner Sprach-Bursts B bis F (nur mit PI 0, dem LCSS der
-Position des Bursts und nicht ganz null). Das erste solche Feld setzt ihn; ein
-Wechsel braucht den neuen Wert in zwei aufeinanderfolgenden Feldern und wird
-einmal protokolliert. Ein Ruf, der schon hinausgeht, behält den Colour Code,
-mit dem er begann. Bis ein sauberes Feld angekommen ist, gilt `ColourCode`
+Position des Bursts und nicht ganz null). Ein Header oder Terminator setzt den
+ersten Wert sofort, ein EMB nur, wenn das nächste saubere Feld übereinstimmt
+(IPSC trägt den EMB ganz ohne FEC); ein Wechsel braucht den neuen Wert in zwei
+aufeinanderfolgenden Feldern und wird einmal protokolliert. Ein Ruf, der schon
+hinausgeht, behält den Colour Code, mit dem er begann. Bis der Master einen
+gelernt hat, gilt `ColourCode`
 (Vorgabe 1); `ColourCode<id>` legt ihn fest und schlägt den gelernten (eine
 Abweichung wird einmal protokolliert). Der gelernte Wert lebt so lange wie die
 Sitzung: eine erneute Anmeldung von derselben IP behält ihn, eine neue Sitzung
@@ -331,7 +333,7 @@ IPSC-Master (`ipsc/IpscMaster.cpp`, aus RYSEN `ipsc_master.py` und der Sitzungsz
 - Keine Proxy-Nachrichten (`PRIN`/`PRCL`), kein Selfcare, keine ACL-Dateien und kein `send_config`; `AllowedIds` und `AllowedIps` der Konfiguration ersetzen die ACLs. XCMP/XNL, Gruppen- und Einzeldaten und unbekannte Opcodes werden verworfen.
 - `Reconfigure` ändert Zulassungslisten, Timeout, Talker-Alias-Schalter und Schlüssel auf einmal; nicht mehr zugelassene Sitzungen werden entfernt. Eine geänderte Master-ID entfernt jede Sitzung (Grund `reconfigured`), damit kein Repeater zwei Master-IDs sieht; die Repeater melden sich neu an. Eine geänderte Zeitschlitz-Regel gilt nur für neue Sitzungen.
 - `Drop` beendet eine Sitzung auf Wunsch des Admins; RYSEN hat keinen solchen Befehl.
-- Colour Code: jede Sitzung lernt den Colour Code des Repeaters aus seinen sauberen Feldern (das erste sofort, ein Wechsel bei zwei aufeinanderfolgenden Feldern, einmal protokolliert) und sendet darauf; `[IPSC] ColourCode` gilt bis dahin, und `ColourCode<id>` schlägt einen gelernten. RYSEN sendet jedem Repeater Colour Code 1.
+- Colour Code: jede Sitzung lernt den Colour Code des Repeaters aus seinen sauberen Feldern (ein Header oder Terminator setzt den ersten Wert sofort, ein EMB nur, wenn das nächste saubere Feld übereinstimmt; ein Wechsel bei zwei aufeinanderfolgenden Feldern, einmal protokolliert) und sendet darauf; `[IPSC] ColourCode` gilt bis dahin, und `ColourCode<id>` schlägt einen gelernten. RYSEN sendet jedem Repeater Colour Code 1.
 - `MaxRepeaters` ist standardmäßig 64; RYSENs `MAX_PEERS` steht auf 1 (ein Master je Repeater hinter `ipsc_proxy.py`), während diese Sterntopologie viele Repeater an einem Master bedient.
 - Nicht von ipsc2hbp übernommen: RSSI, der Stille-Ersatz bei schlechter Sprache und `check_call_timeouts`. Das Stream-Timeout von urfd deckt hängende eingehende Streams ab.
 
