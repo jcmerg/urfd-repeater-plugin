@@ -50,7 +50,7 @@ struct SHyteraRepeaterInfo
 {
 	uint32_t id = 0;
 	std::string callsign, ip;
-	uint16_t p2pPort = 0, dmrPort = 0, rdacPort = 0;	// the repeater's own ports, 0 = not seen yet
+	uint16_t p2pPort = 0, dmrPort = 0, rdacPort = 0;	// the master's DMR and RDAC port of the repeater's pair; p2pPort the repeater's own
 	int64_t since = 0, lastKeepalive = 0;	// Unix time
 	std::string mode;	// P2P or HMTP
 	std::string model, hardware, firmware, serial, rdacCallsign;	// RDAC, empty when unknown
@@ -99,6 +99,8 @@ private:
 	// the socket of a service of a pair, nullptr for none
 	const CUdpSocket *Socket(EHyteraSocket s, unsigned pair) const;
 
+	// the P2P port; set in Initialize, fixed across reloads
+	uint16_t m_Port = 0;
 	// the DMR and RDAC socket of each pair; opened in Initialize, read by the task thread alone
 	std::vector<std::array<std::unique_ptr<CUdpSocket>, 2>> m_Service;
 

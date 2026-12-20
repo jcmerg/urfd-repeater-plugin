@@ -41,7 +41,7 @@ SIM_IP = os.environ.get("HYTERA_SIM_IP", "")
 RPT, RPT_CS = 123456, "Q0APA"           # the Python repeater
 PLAYBACK, PLAYBACK_CS = 123458, "Q0APB"  # the playback container
 HMTP_ID = 123457                         # the Python repeater as an HR1065 without RDAC
-# a repeater ID that is in the suite's dmrid.dat (DB0AAA): its RDAC callsign comes first
+# a repeater ID that is in the suite's dmrid.dat: its RDAC callsign comes first
 RPT_IN_DB = 1234018
 SRC_A = 1234567
 HOTSPOT, HOTSPOT2 = 1234001, 1234002     # [MMDVM] logins of urfd-a (password secret)
@@ -310,7 +310,7 @@ def test_register_identity_and_dashboard():
     assert row["ts1"] == "A" and row["ts2"] == "B", row
     assert row["mode"] == "P2P", row
     assert row["ip"] == RUNNER_IP and row["p2p_port"] == r.port("p2p"), row
-    assert row["dmr_port"] == r.port("dmr") and row["rdac_port"] == r.port("rdac"), row
+    assert (row["dmr_port"], row["rdac_port"]) == (50003, 50004), row
     assert RPT in rows()
     # the 13 responses of RYSEN's exchange: 00 (the keep-alive that starts it), these 11, and the
     # FA close, which the master never asks for (it keeps the session open for the D6 events)
@@ -347,7 +347,7 @@ def test_invalid_vendor_callsign_falls_back():
 
 
 def test_vendor_callsign_beats_id_database():
-    """A repeater whose ID is in the DMR ID database (1234018, DB0AAA there) and whose RDAC
+    """A repeater whose ID is in the DMR ID database (1234018, with its dmrid.dat callsign) and whose RDAC
     callsign differs is urfd's client under its RDAC callsign."""
     try:
         restart(repeater_id=RPT_IN_DB, callsign=RPT_CS)
@@ -426,7 +426,7 @@ def test_hotspot_to_repeater_paced():
 @pytest.mark.needs_ambe
 def test_repeater_alias_reaches_hotspot():
     """A radio's talker alias in the embedded LC of the repeater's call reaches a hotspot: the
-    radio is DL1FFF in the ID database, its alias N0CALL, and the hotspot gets N0CALL."""
+    radio has its dmrid.dat callsign, its alias N0CALL, and the hotspot gets N0CALL."""
     r = rpt()
     pcm = fixture(3)
     with hotspot(HOTSPOT, "A") as hs:

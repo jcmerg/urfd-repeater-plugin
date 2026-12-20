@@ -74,6 +74,7 @@ std::string CHyteraProtocol::Statics(uint32_t id)
 
 bool CHyteraProtocol::Initialize(const char *type, const EProtocol ptype, const uint16_t port, const bool has_ipv4, const bool has_ipv6)
 {
+	m_Port = port;
 	m_Debug = ConfigBool(HyteraKeys::debug, false);
 	const SHyteraMasterConfig cfg = MasterConfig();
 	{
@@ -85,6 +86,11 @@ bool CHyteraProtocol::Initialize(const char *type, const EProtocol ptype, const 
 		return false;
 	// the service sockets on the address CProtocol::Initialize binds the P2P socket to
 	const std::string ipv4binding(g_Configure.GetString(g_Keys.ip.ipv4bind));
+	if (! CIp(AF_INET, port, ipv4binding.c_str()).IsSet())
+	{
+		std::cerr << "ERROR: " << HYTERA_NAME << ": needs an IPv4 address: set IPv4Binding in [IP Addresses]" << std::endl;
+		return false;
+	}
 	m_Service.clear();
 	m_Service.resize(cfg.maxRepeaters);
 	for (unsigned pair = 0; pair < cfg.maxRepeaters; pair++)
@@ -354,8 +360,8 @@ std::vector<SHyteraRepeaterInfo> CHyteraProtocol::GetRepeaters(void) const
 			r.id = s->peerId;
 			r.ip = Ipv4Text(s->ip);
 			r.p2pPort = s->p2p.port;
-			r.dmrPort = s->dmr ? s->dmr->port : 0;
-			r.rdacPort = s->rdac ? s->rdac->port : 0;
+			r.dmrPort = HyteraServicePort(m_Port, s->pair, EHyteraSocket::DMR);
+			r.rdacPort = HyteraServicePort(m_Port, s->pair, EHyteraSocket::RDAC);
 			r.since = unixNow - int64_t(std::llround(now - s->since));
 			r.lastKeepalive = unixNow - int64_t(std::llround(now - s->lastSeen));
 			r.mode = s->hmtpMode ? "HMTP" : "P2P";
