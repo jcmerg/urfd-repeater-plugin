@@ -38,7 +38,8 @@ constexpr size_t HRNP_BODY_OFFSET       = 12;
 constexpr size_t HRNP_TRANSPORT_ACK_LEN = 12;
 constexpr size_t HRNP_CALL_STATE_LEN    = 25;
 
-// Live poll body from the GB7NR/IPSC2 capture. The identification step-4 request uses a different RCP tail and
+// Live poll body from the IPSC2 capture of RYSEN test_rdac_rssi_poll_matches_ipsc2_and_stamps_the_busy_slot
+// (test_hytera_inbound.py, 4af599c). The identification step-4 request uses a different RCP tail and
 // does not return slot RSSI.
 constexpr uint8_t RDAC_RSSI_REQUEST_BODY[] = {0x02, 0xd4, 0x02, 0x06, 0x00, 0x64, 0x00, 0x00, 0x00, 0x01, 0x80, 0x71, 0x03};
 constexpr uint8_t RDAC_RSSI_REPLY_MARK[]   = {0x02, 0xd4, 0x82};
@@ -57,12 +58,6 @@ constexpr uint8_t RDAC_TRANSPORT_ACK_HEAD[] = {0x7e, 0x04, 0x00, 0x10, 0x10, 0x2
 constexpr uint8_t RDAC_CALL_STATE_MARK[]    = {0x02, 0xd6, 0x02};
 constexpr size_t RDAC_CALL_STATE_MARK_OFFSET = 12;
 constexpr size_t RDAC_CALL_STATE_FLAG_FROM_END = 3;
-
-template <size_t N>
-bool StartsWith(const uint8_t *p, size_t n, const std::array<uint8_t, N> &prefix)
-{
-    return n >= N && std::memcmp(p, prefix.data(), N) == 0;
-}
 
 bool IsHrnpData(const uint8_t *p, size_t n)
 {
@@ -216,6 +211,8 @@ Bytes BuildRdacRssiRequest(uint16_t seq)
     return packet;
 }
 
+// deviation from hytera_rdac_meta.py: a NaN reading gives 0 (no sample); RYSEN's int(round(nan)) raises
+// ValueError
 uint8_t RdacRssiByte(float dbm)
 {
     if (!(dbm >= RDAC_RSSI_DBM_MIN && dbm <= RDAC_RSSI_DBM_MAX))   // also NaN
@@ -248,6 +245,8 @@ uint8_t CHyteraRdac::Rssi(uint8_t ts) const
     return (ts == 1 || ts == 2) ? m_rssi[ts - 1] : 0;
 }
 
+// deviation from hytera_master.py: no counterpart there; the master restarts a stalled exchange (RYSEN only at a
+// new registration)
 void CHyteraRdac::Restart()
 {
     m_step = 0;

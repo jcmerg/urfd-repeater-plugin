@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <string>
 
+#include "core/Dmrd.h"
 #include "core/Ns.h"
 
 RPT_NS_BEGIN
@@ -57,8 +58,8 @@ constexpr uint8_t HBPF_UNIT_CALL = 0x40;
 // outbound voice delivery (ipsc2hbp translate/const.py)
 constexpr int JITTER_BUFFER_DEPTH = 2;       // slots x 60 ms before the first voice delivery
 // deviation from RYSEN ipsc_const.py: MAX_SYNTH_BURSTS (6 silence slots, then a synthesized TERM) became a time,
-// urfd's STREAM_TIMEOUT (ipsc2hbp translate/const.py has 25 slots, 1.5 s): a source whose delay jumps keeps its call (CIpscVoice::DeliverSlot)
-constexpr double OUTBOUND_GAP_TIMEOUT_S = 1.6;   // no burst for this long: the call ends with a synthesized TERM
+// urfd's STREAM_TIMEOUT (ipsc2hbp translate/const.py has 25 slots, 1.5 s): a source whose delay jumps keeps its call (CIpscVoice::DeliverSlot);
+// the time is OUTBOUND_GAP_TIMEOUT_S in core/Dmrd.h
 constexpr double SLOT_INTERVAL_S = 0.060;    // TDMA cadence Motorola repeaters expect
 
 constexpr int AUTH_DIGEST_LEN = 10;

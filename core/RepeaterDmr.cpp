@@ -196,10 +196,10 @@ CCallsign CRepeaterDmrProtocol::RepeaterCallsign(uint32_t rptrId) const
 		if ( it != m_VendorCallsigns.end() )
 			vendor = it->second;
 	}
-	return RepeaterCallsign(rptrId, vendor);
+	return CallsignFor(rptrId, vendor);
 }
 
-CCallsign CRepeaterDmrProtocol::RepeaterCallsign(uint32_t rptrId, const std::string &vendorCallsign)
+CCallsign CRepeaterDmrProtocol::CallsignFor(uint32_t rptrId, const std::string &vendorCallsign)
 {
 	// deviation from DMRMMDVMProtocol.cpp: the repeater's own callsign (Hytera RDAC)
 	// comes first, as long as urfd takes it as it is
@@ -234,7 +234,7 @@ CCallsign CRepeaterDmrProtocol::RepeaterCallsign(uint32_t rptrId, const std::str
 // taken on every call; a client whose callsign changes is replaced as well
 std::shared_ptr<CRepeaterClient> CRepeaterDmrProtocol::AddRepeater(uint32_t rptrId, const CIp &Ip, const std::string &statics, const std::string &vendorCallsign)
 {
-	const CCallsign Callsign = RepeaterCallsign(rptrId, vendorCallsign);
+	const CCallsign Callsign = CallsignFor(rptrId, vendorCallsign);
 	if ( !g_GateKeeper.MayLink(Callsign, Ip, GetProtocolType()) )
 		return nullptr;
 	{

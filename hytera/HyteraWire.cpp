@@ -1,5 +1,5 @@
 // Hytera IP Multi-Site wire helpers. Port of RYSEN hytera_const.py (helpers) and hytera_master.py (build_*)
-// (RYSEN 4af599c). Copyright (C) 2026 Shane Daley, M0VUB; GPLv3 or later.
+// (RYSEN 4af599c, GPLv3), Copyright (C) 2026 Shane Daley, M0VUB <shane@freestar.network>
 #include "hytera/HyteraWire.h"
 
 #include <algorithm>
@@ -10,12 +10,6 @@
 RPT_NS_BEGIN
 
 namespace {
-
-template <size_t N>
-bool StartsWith(const uint8_t *p, size_t n, const std::array<uint8_t, N> &prefix)
-{
-    return n >= N && std::memcmp(p, prefix.data(), N) == 0;
-}
 
 template <size_t N>
 bool HasAt(const uint8_t *p, size_t n, size_t off, const std::array<uint8_t, N> &marker)

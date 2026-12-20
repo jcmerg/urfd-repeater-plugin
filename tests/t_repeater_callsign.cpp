@@ -89,12 +89,20 @@ TEST(callsign_from_vendor)
     CHECK(b.has_value());
     if (b)
         CHECK_EQ(*b, std::string("Q0APB"));
-    const auto c = RepeaterCallsignFromVendor("DB0ABC");
+    const auto c = RepeaterCallsignFromVendor("Q0ABC");
     CHECK(c.has_value());
     if (c)
     {
-        CHECK_EQ(*c, std::string("DB0ABC"));
+        CHECK_EQ(*c, std::string("Q0ABC"));
         CHECK(ValidUrfd(*c));
+    }
+    // a 2-letter prefix: 6 characters
+    const auto d = RepeaterCallsignFromVendor("QQ0ABC");
+    CHECK(d.has_value());
+    if (d)
+    {
+        CHECK_EQ(*d, std::string("QQ0ABC"));
+        CHECK(ValidUrfd(*d));
     }
     // urfd cuts N0CALL to N0CAL: 4 letters after the last digit are no callsign of its own
     for (const char *wrong : {"N0CALL", "N0ABCD", "123ABC", "Q0APAXXX", "RPT", "", "Q0 APA", "Q0-APA"})

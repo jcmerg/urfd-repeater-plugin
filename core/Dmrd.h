@@ -42,6 +42,8 @@ struct SDmrd
     uint8_t ber = 0, rssi = 0;
 };
 
+constexpr double OUTBOUND_GAP_TIMEOUT_S = 1.6;   // urfd's STREAM_TIMEOUT: no burst for this long ends an outbound call with a synthesized TERM
+
 constexpr size_t DMRD_MIN_LEN = 53;
 constexpr size_t DMRD_LEN = 55;
 

@@ -2,6 +2,8 @@
 //
 // Ports of RYSEN tests/test_hytera_inbound.py (RYSEN 4af599c, GPLv3),
 // Copyright (C) 2026 Shane Daley, M0VUB <shane@freestar.network>
+#include <array>
+
 #include "tests/check.h"
 #include "tests/hex.h"
 #include "tests/hytera_rdac_fixture.h"
@@ -12,7 +14,8 @@ using namespace RPT_NS;
 
 namespace {
 
-constexpr uint32_t CAPTURE_ID = 235287;   // of the capture above
+// value from the capture RDAC_CAPTURE_RSSI_* (tests/hytera_rdac_fixture.h), RYSEN tests/test_hytera_inbound.py (4af599c)
+constexpr uint32_t CAPTURE_ID = 235287;
 constexpr uint32_t TEST_ID = 123456;
 constexpr const char *TEST_CALL = "N0CALL";
 

@@ -108,7 +108,7 @@ protected:
 	// the callsign of a repeater: its own one (AddRepeater's vendorCallsign) if urfd
 	// takes it, else from the DMR ID database, else RPT<id>
 	CCallsign RepeaterCallsign(uint32_t rptrId) const;
-	static CCallsign RepeaterCallsign(uint32_t rptrId, const std::string &vendorCallsign);
+	static CCallsign CallsignFor(uint32_t rptrId, const std::string &vendorCallsign);
 
 	// stream helpers
 	void OnDvHeaderPacketIn(std::unique_ptr<CDvHeaderPacket> &, const CIp &, uint8_t cmd, uint8_t callType, uint8_t slot, uint32_t sourceTG = 0);

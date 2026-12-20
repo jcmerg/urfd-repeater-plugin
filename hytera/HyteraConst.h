@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <optional>
 
+#include "core/Dmrd.h"
 #include "core/Ns.h"
 
 RPT_NS_BEGIN
@@ -139,9 +140,6 @@ constexpr std::array<uint8_t, 12> RDAC_STEP12_REQUEST_1 = {0x7e, 0x04, 0x00, 0x1
 constexpr std::array<uint8_t, 12> RDAC_STEP12_REQUEST_2 = {0x7e, 0x04, 0x00, 0xfb, 0x20, 0x10, 0x00, 0x16, 0x00, 0x0c, 0x60, 0xce};
 constexpr std::array<uint8_t, 4> RDAC_STEP12_RESPONSE   = {0x7e, 0x04, 0x00, 0xfa};
 
-// outbound voice delivery: no burst for this long, the call ends with a synthesized TERM. Same rule as IpscConst.h
-// (urfd's STREAM_TIMEOUT).
-constexpr double OUTBOUND_GAP_TIMEOUT_S = 1.6;
 // deviation from RYSEN hytera_master.py: how long after a service negotiation the repeater's second registration
 // still counts as the expected follow-up (RYSEN: a literal 10)
 constexpr double IDENTITY_WAIT_S = 10.0;

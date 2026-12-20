@@ -36,10 +36,12 @@ inline void RdacPutUtf16(RPT_NS::Bytes &p, size_t begin, size_t end, const std::
     size_t o = begin;
     for (char c : ascii)
     {
+        if (o + 2 > end)
+            break;
         p[o++] = uint8_t(c);
         p[o++] = 0;
     }
-    (void)end;   // the rest of the field stays NUL
+    // the rest of the field stays NUL
 }
 
 // built as RYSEN test_rdac_metadata_is_published_after_full_exchange does (216 bytes, fields as in the RD985 capture)

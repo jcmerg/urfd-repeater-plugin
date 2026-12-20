@@ -4,8 +4,10 @@
 // Copyright (C) 2026 Shane Daley, M0VUB <shane@freestar.network>
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <optional>
 #include <utility>
 
@@ -13,6 +15,13 @@
 #include "core/Ns.h"
 
 RPT_NS_BEGIN
+
+// true if the n bytes at p begin with prefix
+template <size_t N>
+inline bool StartsWith(const uint8_t *p, size_t n, const std::array<uint8_t, N> &prefix)
+{
+    return n >= N && std::memcmp(p, prefix.data(), N) == 0;
+}
 
 enum class EHyteraSocket : uint8_t { P2P, DMR, RDAC };
 

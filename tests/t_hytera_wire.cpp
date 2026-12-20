@@ -152,6 +152,8 @@ TEST(hytera_hr1065_hmtp_envelopes_carry_the_standard_media_body)
         "aaaa555500004098c81cf871417d29203afd71bca52d30607102a5b633707d41"
         "bf5a0307dc5d582c00d7a0f40100100400001e000000");
 
+    // values from the captures in this test, RYSEN tests/test_hytera_phase1.py
+    // test_hr1065_hmtp_envelopes_carry_the_standard_media_body (4af599c)
     auto plainBody = UnwrapHmtpMedia(plain.data(), plain.size());
     auto routedBody = UnwrapHmtpMedia(routed.data(), routed.size());
     CHECK(plainBody.has_value());
@@ -191,6 +193,7 @@ TEST(hytera_p2p1_routed_envelope_carries_standard_media)
     CHECK(body.has_value());
     if (!body) return;
     CHECK_EQ(body->size(), 72u);
+    // value from the capture hr1065_hmtp.hex, RYSEN tests/fixtures/hytera (4af599c)
     CHECK_EQ(Bytes(body->begin() + 16, body->begin() + 18), (Bytes{0x22, 0x22}));
     CHECK_EQ(Bytes(body->begin() + 18, body->begin() + 20), (Bytes{0xaa, 0xaa}));
     CHECK(MediaSlotType(body->data(), body->size()) == std::optional<uint16_t>(0xAAAA));
@@ -199,6 +202,7 @@ TEST(hytera_p2p1_routed_envelope_carries_standard_media)
 TEST(hytera_ts1_normal_call_capture_has_complete_native_cycle)
 {
     auto packets = ReadHexLines("tests/vectors/hytera/normal_ts1.hex");
+    // values from the capture normal_ts1.hex, RYSEN tests/fixtures/hytera (4af599c)
     CHECK_EQ(packets.size(), 8u);
     if (packets.size() != 8) return;
     const uint16_t slots[] = {0x1111, 0x7777, 0x8888, 0x9999, 0xAAAA, 0xBBBB, 0xCCCC, 0x2222};
