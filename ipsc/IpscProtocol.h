@@ -75,7 +75,7 @@ public:
 
 protected:
 	// urfd -> repeater
-	void SendDmrd(const SDmrd &, CRepeaterClient &) override;
+	void SendDmrd(const SDmrd &) override;
 	// the IPSC master keeps its repeaters alive itself
 	void HandleKeepalives(void) override {}
 

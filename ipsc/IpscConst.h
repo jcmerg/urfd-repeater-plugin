@@ -36,6 +36,7 @@ constexpr std::array<uint8_t, 4> IPSC_VER = {0x04, 0x02, 0x04, 0x01};
 
 constexpr uint8_t TS_CALL_MSK = 0x20;
 constexpr uint8_t END_MSK     = 0x40;
+constexpr uint8_t PRIVACY_MSK = 0x80;   // the call is encrypted (dmrgo v2.0.8 v2/transport/ipsc/types.go, CallInfo)
 
 constexpr size_t GV_PEER_ID_OFF    = 1;
 constexpr size_t GV_CALL_SEQ_OFF   = 5;

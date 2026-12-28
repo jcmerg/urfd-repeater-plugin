@@ -27,6 +27,7 @@ import pytest
 
 import audio
 import floors
+import private_watch as private
 from base import Admin, env_host, last_heard_list
 from clients.dmr import MMDVMClient, encode_pcm, gps_info_lc, load_dmrid
 from clients.dstar import DExtraClient
@@ -618,6 +619,59 @@ def test_reload_keeps_sessions():
     assert s is not None and s.meta["src_id"] == SRC_A, res
     assert q.get("ok") and q["coverage"] > 0.9, q
     assert q["pesq"] is not None and q["pesq"] >= loopback_pesq(pcm) - 0.1, q
+
+
+# ---------------------------------------------------------------- private calls ([Private], clients/private_watch.py)
+
+@pytest.fixture(scope="module")
+def speech():
+    """4 s, whole bursts"""
+    pcm = fixture(4)
+    pcm = pcm[: len(pcm) - len(pcm) % (3 * audio.FRAME)]
+    return pcm, encode_pcm(pcm)
+
+
+@pytest.mark.needs_ambe
+def test_private_there_and_back(speech):
+    with peers(PEER_A) as (p,), hotspot(HOTSPOT, "A") as a, hotspot(HOTSPOT2, "A") as b:
+        time.sleep(HOLD)
+        private.there_and_back(HOST, p, "IPSC", a, b, speech[1])
+
+
+@pytest.mark.needs_ambe
+def test_private_both_slots(speech):
+    with peers(PEER_A) as (p,), hotspot(HOTSPOT, "A") as a, hotspot(HOTSPOT2, "A") as b:
+        private.both_slots(HOST, p, "IPSC", a, b, speech[1])
+
+
+@pytest.mark.needs_ambe
+def test_private_across_slots(speech):
+    with peers(PEER_A) as (p,):
+        private.across_slots(HOST, p, "IPSC", speech[1])
+
+
+@pytest.mark.needs_ambe
+def test_private_refused(speech):
+    with peers(PEER_A) as (p,), hotspot(HOTSPOT, "C") as a, hotspot(HOTSPOT2, "A") as b:
+        private.refused(HOST, p, "IPSC", a, b, speech[1])
+
+
+@pytest.mark.needs_ambe
+def test_private_m17(speech):
+    with peers(PEER_A) as (p,):
+        private.with_m17(HOST, p, "IPSC", speech[1], speech[0])
+
+
+@pytest.mark.needs_ambe
+def test_private_repeater_gone(speech):
+    with peers(PEER_A) as (p,), hotspot(HOTSPOT, "A") as a:
+        private.cut_when_gone(HOST, p, "IPSC", a, speech[1], p.deregister)
+
+
+@pytest.mark.needs_ambe
+def test_private_off(speech):
+    with peers(PEER_A) as (p,), hotspot(HOTSPOT, "A") as a:
+        private.switched_off(HOST, p, reload_urfd, a, speech[1])
 
 
 # ---------------------------------------------------------------- colour code

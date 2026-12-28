@@ -16,7 +16,7 @@ Sprechgruppe ist ein Modul, ein Slot trägt die Module seiner statischen TGs
 und das, auf dem er zuletzt gesendet hat. Jedes Plugin läuft allein oder beide
 nebeneinander; jedes wird in einem eigenen Namensraum gebaut.
 
-**Voraussetzung**: urfd-ng 4.48.2 oder neuer. Das Plugin passt nur zu dem urfd,
+**Voraussetzung**: urfd-ng 4.49.1 oder neuer. Das Plugin passt nur zu dem urfd,
 gegen das es gebaut wurde (Version, Build-Optionen und Klassen-Layouts werden
 beim Laden geprüft); also nach jedem urfd-Update neu bauen.
 
@@ -241,6 +241,28 @@ der angemeldeten Repeater, `TalkerAlias`, `DynamicTimeout`, `FallbackDmrId`,
 `Identity`-Zeile hinzukommt, wegfällt oder sich ändert, wird entfernt und
 meldet sich neu an; ändert sich nur sein `CC<n>`, wirkt das ohne Neuanmeldung.
 
+## Einzelrufe
+
+`[Private] Enable = true` von urfd (docs/CONFIGURATION.de.md dort) schaltet
+Einzelrufe auch für die Repeater ein; einen eigenen Schlüssel haben die Plugins
+dafür nicht. Ein Funkgerät an einem Repeater ruft dann ein Funkgerät an einem
+Hotspot oder an einem anderen Repeater beider Hersteller oder eine Station einer
+anderen Betriebsart, zu der urfd Einzelrufe überträgt (M17), und wird von ihnen
+gerufen.
+
+- Ein Funkgerät ist an dem Repeater und auf dem Zeitschlitz erreichbar, wo es
+  zuletzt gehört wurde. Die eigene ID eines Repeaters ist keine Station: dort
+  antwortet niemand.
+- Die beiden Zeitschlitze eines Repeaters übertragen Rufe unabhängig
+  voneinander, auch von einem zum anderen. Ein Zeitschlitz mit einem Ruf ist
+  besetzt.
+- Die Befehle bleiben Befehle: 4000 (trennt), 4001–4026 (verbinden den
+  Zeitschlitz mit Modul A–Z) und die TGs der TG-Zuordnung.
+- `TalkerAlias = false` gilt auch für Einzelrufe: jeder Superframe trägt dann das
+  Sprach-LC.
+- Ein verschlüsselter Einzelruf wird abgelehnt.
+- Ist `[Private]` aus, bewirkt ein Einzelruf nur, was die Befehle bewirken.
+
 ## Admin
 
 - **Admin-Seite**: der Abschnitt "IPSC repeaters" listet die angemeldeten
@@ -271,18 +293,15 @@ meldet sich neu an; ändert sich nur sein `CC<n>`, wirkt das ohne Neuanmeldung.
 
 ## Nicht unterstützt
 
-- Einzelrufe von Funkgerät zu Funkgerät (Unit Calls). Ein Einzelruf wirkt nur
-  wie an urfds Hotspots: an 4001–4026 (verbindet den Slot mit Modul A–Z) und an
-  4000 (trennt).
 - Daten: SMS, GPS-Daten und andere IPSC-Datenpakete werden verworfen. Die
   Position eines Funkgeräts im Embedded LC seiner Sprache (GPS Info LC) kommt
   dagegen bei urfd an: in Last Heard und, mit urfds `[APRS]`-Upload, bei aprs.fi.
 - XCMP/XNL, Verkehr zwischen den Repeatern (sie sehen nur den Master), IPv6.
-- Hytera: SMS, Daten und Einzelrufe (Einzelrufe nur als Dial-a-TG, wie oben).
+- Hytera: SMS und Daten.
 
 ## Herkunft
 
-Der Protokollcode ist aus diesen Projekten portiert, alle GPLv3 oder neuer.
+Der Protokollcode ist aus diesen Projekten portiert, GPLv3 oder neuer, wenn nicht anders angegeben.
 
 | Projekt | Repository | Commit |
 |---|---|---|
@@ -290,6 +309,7 @@ Der Protokollcode ist aus diesen Projekten portiert, alle GPLv3 oder neuer.
 | DMRlink | n0mjs710/DMRlink | 1f50db2 |
 | ipsc2hbp | n0mjs710/ipsc2hbp | b85edda |
 | dmr_utils3 | n0mjs710/dmr_utils3 | 079d3e4 |
+| dmrgo (IPSC call info), MIT, © 2023-2026 Jacob McSwain | USA-RedDragon/dmrgo | v2.0.8 |
 | urfd-ng (`DMRMMDVMProtocol.cpp`, `DMRMMDVMClient.cpp`) | jcmerg/urfd-ng | c199d53 |
 
 ## Abweichungen von den Originalen
@@ -316,6 +336,7 @@ IPSC-Sprachübersetzer (`ipsc/IpscVoice.cpp`, aus RYSEN `ipsc_voice.py`):
 - Late Entry (wie ipsc2hbp): der Stream beginnt an einem Burst E mit gesetztem Embedded-LC-Flag (0x10), gelöschtem LC-Fehler-Flag (0x80) und dem FLCO eines Gruppen- (0x00) oder Einzel-Voice-LC (0x03). RYSEN verlangt genau das Steuerbyte 0x16.
 - Superframe-Neusynchronisation (wie ipsc2hbp): Burst A (Steuer-Flag 0x40) setzt die Position im Superframe nach einem verlorenen Burst zurück.
 - Einzelrufe (wie ipsc2hbp): das Voice LC eines Einzelrufs hat FLCO 0x03, passend zum Unit-Flag des DMRD.
+- Verschlüsselte Einzelrufe: das Privacy-Bit des Call-Info-Bytes (0x80, aus dmrgo) wird zum Privacy-Bit im LC des Headers und zum PI-Bit der EMB im DMRD, an denen urfd den Ruf ablehnt.
 - Timer: Twisteds `callLater` wird zu `Poll(now)` / `NextDeadline()`. Jedes ausgehende Paket geht über den Sende-Callback, auch der HEAD, den RYSENs `handle_outbound` zurückgibt.
 - Sendetakt: Ein Slot, der weniger als einen Slot zu spät hinausgeht, hält den Takt; der nächste ist 60 ms nach dem Soll-Zeitpunkt dieses Slots fällig. RYSEN zählt die 60 ms ab jedem verspäteten Callback, so summiert sich die Weckverspätung: Auf der Leitung kam rund alle 62 ms ein Burst, langsamer als eine Echtzeitquelle, und ein 40-s-Ruf verlor 15 Bursts an die Obergrenze des Ausgabepuffers. Nach einem Hänger von einem Slot oder mehr zählt er weiter ab jetzt und sendet nie überfällige Slots direkt hintereinander. Der Preis: Auf einen Slot, der L (unter 60 ms) zu spät hinausgeht, folgt der nächste nach 60 ms − L; ab 30 ms Verspätung rückt dieser Burst also um mehr als einen halben Slot vor (bis auf 1 ms bei 59 ms), was RYSEN mit Absicht vermeidet. Die Weckverspätung liegt normal bei 1–2 ms, und ein Repeater nimmt einen einzelnen frühen Burst als Jitter.
 - Ausgabe-Lücken: Der erste leere 60-ms-Slot wartet bis zu einen Slot auf seinen Burst, bevor er als Stille hinausgeht; eine etwas langsamere Quelle oder ein im Netz verspäteter Burst verschiebt so den Takt. Fällt die Quelle weiter zurück (ihre Verzögerung springt um mehr als die gepufferten Slots plus diese Wartezeit: ein Hotspot im Mobilfunk, ein Hänger von tcd), gehen Stille-Slots hinaus, und der erste Burst danach verankert den Ruf neu: Er geht sofort in der nächsten Position auf der Leitung hinaus, der Takt zählt ab ihm, und die späteren Bursts folgen ihm mit einem Versatz zwischen ihrer DMRD-Superframe-Position und der auf der Leitung, sodass die Leitung weiter A..F durchläuft (ein Superframe mit Versatz trägt das Voice-LC als Embedded LC). Der Ruf bleibt ein Ruf (ein HEAD, eine Call-Seq), kein Burst geht verloren; die Stille-Slots bleiben darin, und die Verzögerung bleibt erhöht. Der Ruf endet nur mit urfds TERM oder nach 1,6 s ohne jeden Burst (urfds Stream-Timeout) mit einem synthetisierten TERM. RYSEN sendet sofort Stille, lässt einen verspäteten Burst vorn in der Warteschlange stehen, wo er alle späteren aufhält, und beendet den Ruf nach `MAX_SYNTH_BURSTS` (6) Stille-Slots: Bei einem Verzögerungssprung von mehr als etwa 120 ms oder einer etwas langsamen Quelle riss der Ruf ab und verlor Audio.
@@ -349,6 +370,7 @@ Repeater-Kern (`core/RepeaterDmr.cpp`, `core/RepeaterClient.cpp`, aus urfd-ng `D
 - Der Ablauf des dynamischen Moduls ist der eigene des Plugins (`DynamicTimeout` aus `[IPSC]` bzw. `[Hytera]`); der von MMDVM ist eine Klassenvariable, die urfds Hotspots teilen. Der Client jedes Repeaters gibt ihn urfd über `DynamicTimeout()` weiter, sodass urfds Ablaufprüfung und Dashboard ihn verwenden.
 - Das Plugin meldet DMR als Codec (`GetCodec()`); urfd leitet es wie seine DMR-Protokolle: es bekommt nur DMR-Streams, auf transcodierten Modulen die transcodierten.
 - Die Frames der Warteschlange gehen als DMRD-Sätze über das Hersteller-Protokoll hinaus, nach der Client-Sperre, statt als Datagramme an die Hotspots.
+- Die Codierung der DMRD-Frames und die Einzelrufe sind urfds eigene (`CDmrPrivateProtocol`, `reflector/DmrPrivate.h`). Ein Repeater wird außer nach seiner Adresse nach seiner ID gefunden, und was an einen Repeater geht, wartet, bis das Hersteller-Protokoll seine eigenen Aufrufe beendet hat.
 - Der Teil von MMDVMs Task nach dem Empfang (Timeouts von Streams und wartenden Rufen, Link-TGs, TG-Lebensdauer, dynamische Module) ist `TaskDmr()`, das der Task des Hersteller-Protokolls aufruft.
 - Das Einlesen der Listen und Optionen eines Abschnitts (`AllowedIds`, `AllowedIps`, `Repeater<id>`) liegt ohne urfd in `core/RepeaterConfig`, für beide Plugins.
 - Die Schlüssel, die `[IPSC]` und `[Hytera]` teilen, liest `CRepeaterIni` (`core/RepeaterIni`), an einer Stelle für beide Abschnitte.
@@ -370,7 +392,7 @@ Hytera (`hytera/`, aus RYSEN `hytera_const.py`, `hytera_master.py`, `hytera_prox
 - Ein RSSI-Wert NaN gilt als kein Messwert (RYSEN wirft einen Fehler).
 - In RDAC-Schritt 3 geht nichts hinaus, bevor der Master die ID geprüft hat (RYSEN sendet `RDAC_STEP3_REQUEST`, bevor es einen abgelehnten Peer entfernt).
 - Sprache, bevor die Repeater-ID bekannt ist, wird vor der Übersetzung verworfen, damit kein Stream ohne ID öffnet, und einmal je Sitzung protokolliert (RYSEN übersetzt zuerst und warnt einmal je Master).
-- Keine ACL-Prüfungen bei Sprache: urfds Gatekeeper und `BlockProtocols` entscheiden. Ein Einzelruf geht wie bei IPSC an den Kern, der ihn für Dial-a-TG behält.
+- Keine ACL-Prüfungen bei Sprache: urfds Gatekeeper und `BlockProtocols` entscheiden. Ein Einzelruf geht wie bei IPSC an den Kern.
 - SMS und Daten werden in beide Richtungen verworfen (kein Ziel; RYSEN übersetzt sie). Unbekannte Sprachpakete gehen nur an `Debug`, ohne JSONL-Mitschnittdatei; Wake-up- und Hytera-Sync-Bursts, Duplikate und ein Terminator ohne seinen Stream bleiben still.
 - Gesprächsgrenze eingehend: ein Sprung der Leitungs-Sequenz um mehr als `INBOUND_SEQ_GAP` (50) Pakete in eine der Richtungen beendet den Ruf auf diesem Slot (RYSEN vergleicht nur auf Gleichheit). Ein Header nach Sprache desselben Rufs oder nach einer solchen Lücke öffnet einen neuen Stream.
 - Late Entry: ein Sprach-Burst ohne den offenen Stream seines Rufs öffnet einen neuen Stream (RYSEN verwirft ihn). Ausgehend gibt es keinen Late Join (urfd hat kein solches Signal): ein Stream ohne seinen Header nimmt den Weg ohne Header.

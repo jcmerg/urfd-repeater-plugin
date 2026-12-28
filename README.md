@@ -16,7 +16,7 @@ module, a slot carries the modules of its static TGs and the one it keyed up on
 last. Either plugin runs alone, or both side by side; each is built in a
 namespace of its own.
 
-**Requirement**: urfd-ng 4.48.2 or later. The plugin fits only the urfd it was
+**Requirement**: urfd-ng 4.49.1 or later. The plugin fits only the urfd it was
 built against (version, build options and class layouts are checked at load
 time), so rebuild it with every urfd update.
 
@@ -235,6 +235,25 @@ allow lists, the timeout, the identities and `ColourCode`. A repeater whose `Ide
 appears, goes or changes is removed and registers again; a change of its `CC<n>` alone
 takes effect without that.
 
+## Private calls
+
+`[Private] Enable = true` of urfd (docs/CONFIGURATION.md there) turns private
+calls on for the repeaters too; the plugins have no key of their own for it. A
+radio at a repeater then calls a radio at a hotspot or at another repeater of
+either make, or a station of another mode that urfd carries private calls to
+(M17), and is called by them.
+
+- A radio is reached at the repeater and on the slot where it was heard last. A
+  repeater's own ID is no station: nobody answers there.
+- The two slots of a repeater carry calls independently, also from one slot to
+  the other. A slot with a call on it is busy.
+- The commands stay commands: 4000 (unlinks), 4001–4026 (link the slot to module
+  A–Z) and the TGs of the TG map.
+- `TalkerAlias = false` holds for private calls too: every superframe then
+  carries the voice LC.
+- An encrypted private call is refused.
+- With `[Private]` off, a private call only does what the commands do.
+
 ## Admin
 
 - **Admin page**: the section "IPSC repeaters" lists the registered repeaters
@@ -262,19 +281,15 @@ takes effect without that.
 
 ## Not supported
 
-- Private calls from radio to radio (unit calls). A private call works only as
-  on urfd's hotspots: to 4001–4026 (links the slot to module A–Z) and to 4000
-  (unlinks).
 - Data: SMS, GPS data and other IPSC data packets are dropped. A radio's
   position in the embedded LC of its voice (GPS Info LC) does reach urfd: last
   heard and, with urfd's `[APRS]` upload, aprs.fi.
 - XCMP/XNL, traffic between the repeaters (they see only the master), IPv6.
-- Hytera: SMS, data and unit calls (private calls only as Dial-a-TG, as
-  above).
+- Hytera: SMS and data.
 
 ## Origins
 
-The protocol code is ported from these projects, all GPLv3 or later.
+The protocol code is ported from these projects, GPLv3 or later unless noted.
 
 | Project | Repository | Commit |
 |---|---|---|
@@ -282,6 +297,7 @@ The protocol code is ported from these projects, all GPLv3 or later.
 | DMRlink | n0mjs710/DMRlink | 1f50db2 |
 | ipsc2hbp | n0mjs710/ipsc2hbp | b85edda |
 | dmr_utils3 | n0mjs710/dmr_utils3 | 079d3e4 |
+| dmrgo (IPSC call info), MIT, © 2023-2026 Jacob McSwain | USA-RedDragon/dmrgo | v2.0.8 |
 | urfd-ng (`DMRMMDVMProtocol.cpp`, `DMRMMDVMClient.cpp`) | jcmerg/urfd-ng | c199d53 |
 
 ## Deviations from the originals
@@ -308,6 +324,7 @@ IPSC voice translator (`ipsc/IpscVoice.cpp`, from RYSEN `ipsc_voice.py`):
 - Late entry (as ipsc2hbp): the stream starts at a burst E with the embedded LC flag (0x10) set, the LC error flag (0x80) clear and the FLCO of a group (0x00) or private (0x03) voice LC. RYSEN requires the control byte to be exactly 0x16.
 - Superframe re-sync (as ipsc2hbp): burst A (control flag 0x40) resets the superframe position after a lost burst.
 - Private calls (as ipsc2hbp): the voice LC built for a private call has FLCO 0x03, matching the DMRD unit flag.
+- Encrypted private calls: the privacy bit of the call info byte (0x80, from dmrgo) becomes the privacy bit of the header's LC and the PI bit of the EMB in the DMRD, by which urfd refuses the call.
 - Timers: Twisted `callLater` becomes `Poll(now)` / `NextDeadline()`. Every outbound packet goes through the send callback, including the HEAD that RYSEN's `handle_outbound` returns.
 - Outbound cadence: a slot sent late by less than a slot keeps the cadence, the next one is due 60 ms after this one was due. RYSEN counts 60 ms from every late callback, so the wake-up lateness adds up: the wire ran at some 62 ms a burst, slower than a real-time source, and a 40 s call lost 15 bursts to the delivery backlog bound. After a stall of a slot or more it still counts from now and never sends overdue slots back to back. The price: a slot late by L (under 60 ms) is followed by the next one after 60 ms − L, so from 30 ms of lateness on that burst moves up by more than half a slot (down to 1 ms at 59 ms), which RYSEN avoids on purpose; the wake-up lateness is normally 1–2 ms, and a repeater takes one early burst as jitter.
 - Outbound gaps: the first empty 60 ms slot waits up to one slot for its burst before it goes out as silence, so a source a little slower than real time or a burst late on the network slips the cadence instead. When the source falls further behind (its delay jumps by more than the buffered slots plus that wait: a hotspot on a mobile network, a tcd hiccup), silence slots go out, and the first burst after them re-anchors the call: it goes out at once in the next wire position, the cadence counts from it, and the later bursts follow it with an offset between their DMRD superframe position and the wire's, so the wire still runs A..F (a superframe with an offset takes the voice LC as embedded LC). The call stays one call (one HEAD, one call seq), and no burst is lost; the silence slots stay in it and the delay stays raised. The call ends only on urfd's TERM, or after 1.6 s without any burst (urfd's stream timeout) with a synthesized TERM. RYSEN sends silence at once, keeps a late burst at the head of the queue, where it blocks every later one, and ends the call after `MAX_SYNTH_BURSTS` (6) silence slots: a source with a delay jump of more than about 120 ms, or a slightly slow one, had its call cut in two and lost audio.
@@ -341,6 +358,7 @@ Repeater core (`core/RepeaterDmr.cpp`, `core/RepeaterClient.cpp`, from urfd-ng `
 - The dynamic module's timeout is the plugin's own (`DynamicTimeout` of `[IPSC]` or `[Hytera]`), which each repeater's client hands to urfd (`DynamicTimeout()`), so urfd's expiry check and dashboard use it; MMDVM's is a class static shared with urfd's hotspots.
 - The plugin declares DMR as its codec (`GetCodec()`), so urfd routes it like its DMR protocols: it only gets DMR streams, or transcoded ones on transcoded modules.
 - The queue's frames go out as DMRD records through the vendor protocol, after the clients lock, instead of datagrams to the hotspots.
+- The encoding of DMRD frames and the private calls are urfd's own (`CDmrPrivateProtocol`, `reflector/DmrPrivate.h`). A repeater is found by its ID besides its address, and what goes to a repeater waits until the vendor protocol is out of its own calls.
 - The part of MMDVM's task after the receive (stream and pending call timeouts, link TGs, TG TTLs, dynamic modules) is `TaskDmr()`, which the vendor protocol's task calls.
 - The parsing of the lists and options of a section (`AllowedIds`, `AllowedIps`, `Repeater<id>`) is in `core/RepeaterConfig`, without urfd, for both plugins.
 - The keys `[IPSC]` and `[Hytera]` share are read by `CRepeaterIni` (`core/RepeaterIni`), one place for both sections.
@@ -362,7 +380,7 @@ Hytera (`hytera/`, from RYSEN `hytera_const.py`, `hytera_master.py`, `hytera_pro
 - An RSSI reading that is NaN counts as no sample (RYSEN raises an error).
 - At RDAC step 3 nothing is sent until the master has checked the ID (RYSEN sends `RDAC_STEP3_REQUEST` before it clears a refused peer).
 - Media before the repeater ID is known is dropped before the translation, so no stream opens without the ID, and logged once per session (RYSEN translates first and warns once per master).
-- No ACL checks on media: urfd's gatekeeper and `BlockProtocols` decide. A private call goes to the core as with IPSC, which keeps it for Dial-a-TG.
+- No ACL checks on media: urfd's gatekeeper and `BlockProtocols` decide. A private call goes to the core as with IPSC.
 - SMS and data are dropped both ways (a non-goal; RYSEN translates them). Unknown media goes to `Debug` only, no JSONL capture file; wake-up and Hytera sync bursts, duplicates and a terminator without its stream are silent.
 - Inbound call boundary: a step of the wire sequence of more than `INBOUND_SEQ_GAP` (50) packets either way ends the call on that slot (RYSEN compares only for equality). A header after voice of the same call, or after such a gap, opens a new stream.
 - Late entry: a voice burst without the open stream of its call opens a new stream (RYSEN drops it). Outbound there is no late join (urfd has no such signal): a stream without its header takes the headerless path.

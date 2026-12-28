@@ -29,11 +29,13 @@ import pytest
 
 import audio
 import floors
+import private_watch as private
 from base import Admin, env_host, last_heard_list
 from clients.dmr import MMDVMClient, encode_pcm, gps_info_lc, load_dmrid, parse_data_burst
 from clients.dstar import DExtraClient
 from hytera_repeater import (REGISTRATION_REPLY, RDAC_ID_RESPONSE_PREFIX, RDAC_STEP0_RESPONSE, RDAC_STEP1_RESPONSE,
                              HyteraRepeater, load_hex, payload_to_burst, rdac_channel, rdac_identity)
+from ipsc_peer import IpscPeer
 
 HOST = env_host("URFD_A")
 RUNNER_IP = socket.gethostbyname(socket.gethostname())
@@ -864,6 +866,93 @@ def test_colour_code_learned():
 
 
 # ---------------------------------------------------------------- HMTP (last: it changes the identities)
+
+# ---------------------------------------------------------------- private calls ([Private], clients/private_watch.py)
+
+@pytest.fixture(scope="module")
+def speech():
+    """4 s, whole bursts"""
+    pcm = fixture(4)
+    pcm = pcm[: len(pcm) - len(pcm) % (3 * audio.FRAME)]
+    return pcm, encode_pcm(pcm)
+
+
+@pytest.mark.needs_ambe
+def test_private_there_and_back(speech):
+    p = rpt()
+    with hotspot(HOTSPOT, "A") as a, hotspot(HOTSPOT2, "A") as b:
+        time.sleep(HOLD)
+        private.there_and_back(HOST, p, "Hytera", a, b, speech[1])
+
+
+@pytest.mark.needs_ambe
+def test_private_both_slots(speech):
+    p = rpt()
+    with hotspot(HOTSPOT, "A") as a, hotspot(HOTSPOT2, "A") as b:
+        private.both_slots(HOST, p, "Hytera", a, b, speech[1])
+
+
+@pytest.mark.needs_ambe
+def test_private_across_slots(speech):
+    p = rpt()
+    private.across_slots(HOST, p, "Hytera", speech[1])
+
+
+@pytest.mark.needs_ambe
+def test_private_refused(speech):
+    p = rpt()
+    with hotspot(HOTSPOT, "C") as a, hotspot(HOTSPOT2, "A") as b:
+        private.refused(HOST, p, "Hytera", a, b, speech[1])
+
+
+@pytest.mark.needs_ambe
+def test_private_m17(speech):
+    p = rpt()
+    private.with_m17(HOST, p, "Hytera", speech[1], speech[0])
+
+
+@pytest.mark.needs_ambe
+def test_private_repeater_gone(speech):
+    p = rpt()
+    try:
+        with hotspot(HOTSPOT, "A") as a:
+            private.cut_when_gone(HOST, p, "Hytera", a, speech[1],
+                                  lambda: admin().cmd("hytera_drop", id=RPT))
+    finally:
+        restart()
+
+
+@pytest.mark.needs_ambe
+def test_private_to_ipsc_repeater(speech):
+    """X at the Hytera repeater and Y at a Motorola one call each other"""
+    frames, x, y = speech[1], private.X, private.Y
+    p = rpt()
+    m = IpscPeer(HOST, 56002, 123457, "0123456789ABCDEF")
+    try:
+        assert m.register()
+        time.sleep(0.5)
+        private.heard(p, (x, 1))
+        private.heard(m, (y, 2))
+        with private.Watch(HOST) as w:
+            p.send_call(x, y, 1, frames, private=True)
+            time.sleep(0.5)
+            m.send_call(y, x, 2, frames, private=True)
+            to_m, to_p = m.calls_received(timeout=10), p.calls_received(timeout=10)
+            w.calls((x, y, "Hytera", "IPSC"), (y, x, "IPSC", "Hytera"))
+        assert len(to_m) == len(to_p) == 1, (to_m, to_p)
+        private.assert_repeater_call(to_m[0], x, y, 2, len(frames))
+        private.assert_repeater_call(to_p[0], y, x, 1, len(frames))
+    finally:
+        m.deregister()
+        m.close()
+
+
+@pytest.mark.needs_ambe
+def test_private_off(speech):
+    p = rpt()
+    with hotspot(HOTSPOT, "A") as a:
+        private.switched_off(HOST, p, reload_urfd, a, speech[1])
+
 
 @pytest.mark.needs_ambe
 def test_hmtp_repeater():

@@ -211,10 +211,10 @@ void CIpscProtocol::Task(void)
 	HandleQueue();
 }
 
-void CIpscProtocol::SendDmrd(const SDmrd &d, CRepeaterClient &client)
+void CIpscProtocol::SendDmrd(const SDmrd &d)
 {
 	std::lock_guard<std::mutex> lock(m_MasterMutex);
-	m_Master->SendDmrd(client.GetRptrId(), d, Now());
+	m_Master->SendDmrd(d.rptr, d, Now());
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////

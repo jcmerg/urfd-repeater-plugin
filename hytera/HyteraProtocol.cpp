@@ -261,10 +261,10 @@ void CHyteraProtocol::Task(void)
 	HandleQueue();
 }
 
-void CHyteraProtocol::SendDmrd(const SDmrd &d, CRepeaterClient &client)
+void CHyteraProtocol::SendDmrd(const SDmrd &d)
 {
 	std::lock_guard<std::mutex> lock(m_MasterMutex);
-	m_Master->SendDmrd(client.GetRptrId(), d, SteadyNow());
+	m_Master->SendDmrd(d.rptr, d, SteadyNow());
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////
