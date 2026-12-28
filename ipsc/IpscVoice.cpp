@@ -40,6 +40,7 @@ const std::array<uint8_t, 3> LC_OPT = {0x00, 0x00, 0x20};
 const std::array<uint8_t, 3> LC_OPT_PVT = {0x03, 0x00, 0x00};
 constexpr uint8_t FLCO_GROUP = 0x00;
 constexpr uint8_t FLCO_PRIVATE = 0x03;
+constexpr uint8_t LC_SO_PRIVACY = 0x40;     // service options of a voice LC (ETSI TS 102 361-2, 7.2.1)
 constexpr size_t GV_CTRL_OFF = 32;          // voice burst control byte
 constexpr uint8_t GV_CTRL_LC_ERR = 0x80;    // embedded LC failed its check
 constexpr uint8_t GV_CTRL_SYNC = 0x40;      // burst A
@@ -58,7 +59,7 @@ const uint8_t BS_VOICE_SYNC[6] = {0x75, 0x5F, 0xD7, 0xDF, 0x75, 0xF7};
 constexpr uint8_t EMB_COLOUR_CODE = 1;
 const uint8_t EMB_LCSS[5] = {1, 3, 3, 2, 0};   // B first, C and D continuation, E last, F single
 // the EMB of burst pos 1..5 (B..F): {0x13, 0x91}, {0x17, 0x74}, {0x17, 0x74}, {0x15, 0x07}, {0x11, 0xE2}
-std::array<uint8_t, 2> Emb(int pos) { return EmbBytes(EMB_COLOUR_CODE, false, EMB_LCSS[pos - 1]); }
+std::array<uint8_t, 2> Emb(int pos, bool pi) { return EmbBytes(EMB_COLOUR_CODE, pi, EMB_LCSS[pos - 1]); }
 constexpr uint8_t MAX_COLOUR_CODE = 15;
 
 constexpr size_t MAX_DELIVERY_BACKLOG = 12;   // two DMR superframes / 720 ms
@@ -121,14 +122,14 @@ Frag DmrdEmbFragment(const std::array<uint8_t, 33> &payload)
 }
 
 // _build_embed: the 48 bits between the AMBE halves of a voice burst
-void BuildEmbed(uint8_t *payload33, int pos, const Frag &lcBits)
+void BuildEmbed(uint8_t *payload33, int pos, const Frag &lcBits, bool pi)
 {
     if (pos == 0)
     {
         PutBits(payload33, 108, BS_VOICE_SYNC, 48);
         return;
     }
-    const auto emb = Emb(pos);
+    const auto emb = Emb(pos, pi);
     PutBits(payload33, 108, &emb[0], 8);
     PutBits(payload33, 116, lcBits.data(), 32);
     PutBits(payload33, 148, &emb[1], 8);
@@ -373,6 +374,9 @@ std::optional<SDmrd> CIpscVoice::Translate(const uint8_t *p, size_t n, uint8_t t
             ts = tsCi;
     }
 
+    // deviation from ipsc_voice.py: an encrypted private call (the privacy bit of the call info) keeps the mark in
+    // the DMRD, the service options of the header's LC and the PI bit of the EMB; urfd refuses the call by it
+    const bool encrypted = privateCall && (p[GV_CALL_INFO_OFF] & PRIVACY_MSK);
     const uint8_t ipscStreamId = p[GV_CALL_SEQ_OFF];
     const uint32_t src = Get24(p + GV_SRC_SUB_OFF);
     const uint32_t dst = Get24(p + GV_DST_GROUP_OFF);
@@ -413,7 +417,10 @@ std::optional<SDmrd> CIpscVoice::Translate(const uint8_t *p, size_t n, uint8_t t
         const Lc lc = VoiceLc(dst, src, privateCall);
         m_OutLc[ts] = lc;
         m_OutEmbLc[ts] = EmbeddedLcFragments(lc);
-        d.payload = BptcBuildBurst(lc, 1);
+        Lc air = lc;
+        if (encrypted)
+            air[2] |= LC_SO_PRIVACY;
+        d.payload = BptcBuildBurst(air, 1);
         d.frameType = HBPF_DATA_SYNC;
         d.dtypeVseq = HBPF_SLT_VHEAD;
     }
@@ -482,7 +489,7 @@ std::optional<SDmrd> CIpscVoice::Translate(const uint8_t *p, size_t n, uint8_t t
             else if (m_OutEmbLc[ts])
                 lcBits = (*m_OutEmbLc[ts])[pos - 1];
         }
-        BuildEmbed(d.payload.data(), pos, lcBits);
+        BuildEmbed(d.payload.data(), pos, lcBits, encrypted);
         if (colourCode)
             *colourCode = IpscInboundColourCode(p, n, burstType, pos);
         d.frameType = pos == 0 ? HBPF_VOICE_SYNC : HBPF_VOICE;

@@ -142,13 +142,13 @@ TEST(hytera_short_media_packet_is_rejected)
 
 TEST(hytera_hr1065_hmtp_envelopes_carry_the_standard_media_body)
 {
-    // captures from RYSEN tests/test_hytera_phase1.py (4af599c), unchanged
+    // captures from RYSEN tests/test_hytera_phase1.py (4af599c), the IPv4 address replaced by 192.0.2.1
     auto plain = FromHex(
         "484d5450bebebebe52000000a100050101000000111111115555000040985304"
         "3e000802e813e00c01d45d9457ff5dd7d8f5305560063042a01e80140607000"
         "cb0f301000604000015000000");
     auto routed = FromHex(
-        "484d545050325031a16151d850c3bebebebef2020000a1000501020000002222"
+        "484d545050325031c000020150c3bebebebef2020000a1000501020000002222"
         "aaaa555500004098c81cf871417d29203afd71bca52d30607102a5b633707d41"
         "bf5a0307dc5d582c00d7a0f40100100400001e000000");
 

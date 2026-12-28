@@ -79,7 +79,8 @@ public:
 
 protected:
 	// urfd -> repeater
-	void SendDmrd(const SDmrd &, CRepeaterClient &) override;
+	void SendDmrd(const SDmrd &) override;
+	bool IsDataWaiting(uint32_t streamId) const override;
 	// the Hytera master keeps its repeaters alive itself
 	void HandleKeepalives(void) override {}
 
@@ -87,7 +88,8 @@ protected:
 	void Send(EHyteraSocket s, unsigned pair, const SAddr &to, const Bytes &packet) override;
 	void Registered(const SHyteraSession &s, bool isNew) override;
 	void Removed(uint32_t peerId, const char *why) override;
-	void DmrdIn(const SHyteraSession &s, const SDmrd &d) override;
+	void MessageCut(uint32_t streamId, const char *why) override { CutPrivateMessage(streamId, why); }
+	bool DmrdIn(const SHyteraSession &s, const SDmrd &d) override;
 	void Debug(const std::string &) override;
 	void Info(const std::string &) override;
 

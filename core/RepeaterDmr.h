@@ -6,7 +6,8 @@
 // and the TG map. Login, authentication, users, RPTC/RPTO, keepalives and the
 // credential store are the vendor layer's; it hands over DMRD frames
 // (DmrdIn) and the repeaters (AddRepeater, RemoveRepeater) and sends what
-// SendDmrd gives it.
+// SendDmrd gives it. Private calls and the encoding of DMRD frames are urfd's
+// CDmrPrivateProtocol.
 //
 // Ported from urfd's DMRMMDVMProtocol.h:
 //  Copyright © 2015 Jean-Luc Deltombe (LX3JL). All rights reserved.
@@ -42,11 +43,10 @@
 #include "Clients.h"
 #include "Defines.h"
 #include "Timer.h"
-#include "Protocol.h"
+#include "DmrPrivate.h"
 #include "DVHeaderPacket.h"
 #include "DVFramePacket.h"
 #include "TGModuleMap.h"
-#include "DMRMMDVMProtocol.h"	// CDmrmmdvmStreamCacheItem, the DMRD frame and slot constants
 
 #include "core/Dmrd.h"
 #include "core/Ns.h"
@@ -54,7 +54,7 @@
 
 RPT_NS_BEGIN
 
-class CRepeaterDmrProtocol : public CProtocol
+class CRepeaterDmrProtocol : public CDmrPrivateProtocol
 {
 public:
 	// prefix: of the plugin's keys in g_Configure ("ipsc"), name: for the log,
@@ -70,8 +70,13 @@ public:
 	// urfd routes the plugin like its DMR protocols: DMR or transcoded streams only
 	ECodecType GetCodec(void) const override { return ECodecType::dmr; }
 
-	// vendor -> urfd: a DMRD frame from repeater rptrId at ip
-	void DmrdIn(const SDmrd &, const CIp &ip, uint32_t rptrId);
+	// vendor -> urfd: a DMRD frame from repeater rptrId at ip. false: a data burst that is no
+	// private message urfd takes
+	bool DmrdIn(const SDmrd &, const CIp &ip, uint32_t rptrId);
+	// a repeater's own ID is no station, nobody answers there; its radios are known
+	// from what they sent (Heard)
+	std::shared_ptr<CClient> FindStation(const SStationId &, uint8_t &) override { return nullptr; }
+
 	// repeater lifecycle, called by the vendor layer from the protocol's thread.
 	// AddRepeater again for a known one updates its address and its statics;
 	// nullptr when the gatekeeper refuses it, which leaves a client already there
@@ -91,14 +96,31 @@ public:
 	const CTGModuleMap &GetTGMap() const { return m_TGMap; }
 
 protected:
-	// urfd -> vendor: one DMRD frame for one repeater (HandleQueue calls it)
-	virtual void SendDmrd(const SDmrd &, CRepeaterClient &) = 0;
+	// urfd -> vendor: one DMRD frame for the repeater d.rptr, none if it is gone. From
+	// HandleQueue and TaskDmr, never from inside one of the vendor's calls
+	virtual void SendDmrd(const SDmrd &d) = 0;
+	// whether bursts of the message with this SDmrd::streamId that SendDmrd got still wait there
+	virtual bool IsDataWaiting(uint32_t streamId) const = 0;
+	// the vendor layer drops bursts of that message. why: a string literal, for its log line
+	void CutPrivateMessage(uint32_t streamId, const char *why);
 	void HandleQueue(void) override;	// ported HandleQueue: encodes, then SendDmrd per client
 	void CheckDynamicTimeouts(void);
 	// what DMRMMDVMProtocol's Task does after the receive, apart from the queue:
-	// stream and pending call timeouts, the link TGs, the TG map's TTLs and
+	// stream and pending call timeouts, private calls, the link TGs, the TG map's TTLs and
 	// CheckDynamicTimeouts, each at its pace; the vendor's Task calls it every round
 	void TaskDmr(void);
+
+	// private calls (DmrPrivate.h)
+	SSlotOwner *SlotOwner(CClient &, uint8_t slot) const override;
+	void SendPrivate(CBuffer &dmrd, CClient &) override;
+	std::string LogName(void) const override { return m_Name; }
+	std::shared_ptr<CClient> ClientAt(const CIp &) const override;
+	bool IsCommand(uint32_t dst) const override;
+	// a repeater does not multiply preambles, as MMDVMHost does: as many as came in
+	bool TakesAllPreambles(void) const override { return true; }
+	bool IsMessageWaiting(uint32_t wireId) const override;
+	// what SendPrivate left goes out
+	void FlushPrivate(void);
 
 	// a DMR radio's GPS Info LC goes to last heard and, with [APRS], to APRS-IS
 	bool ReadsDmrGps(void) const override { return true; }
@@ -130,11 +152,6 @@ protected:
 	// <prefix>DynamicTimeout
 	void LoadDynamicTimeout(bool notify = false);
 
-	// frame encoding helpers
-	bool EncodeMMDVMHeaderPacket(const CDvHeaderPacket &, uint8_t, CBuffer *, uint32_t overrideDstId = 0) const;
-	void EncodeMMDVMPacket(const CDvHeaderPacket &, const CDvFramePacket &, const CDvFramePacket &, const CDvFramePacket &, uint8_t, CBuffer *) const;
-	void EncodeLastMMDVMPacket(const CDvHeaderPacket &, uint8_t, CBuffer *, uint32_t overrideDstId = 0) const;
-
 	// dmr DstId to Module helper
 	char DmrDstIdToModule(uint32_t) const override;
 	// the same for a group call: a TG the server does not map goes to the module
@@ -148,23 +165,11 @@ protected:
 	// TG remembered for a slot linked with this TG (XLX private calls 4001-4026 -> TG9)
 	uint32_t SlotTGForLink(uint32_t tg, uint8_t callType) const;
 
-	// Buffer & LC helpers
-	void AppendVoiceLCToBuffer(CBuffer *, uint32_t uiSrcId, uint32_t uiDstId) const;
-	void AppendTerminatorLCToBuffer(CBuffer *, uint32_t uiSrcId, uint32_t uiDstId) const;
-	void ReplaceEMBInBuffer(CBuffer *, uint8_t, uint8_t lcss = 0) const;
-	void AddTalkerAlias(CDmrmmdvmStreamCacheItem &, uint8_t, CBuffer &) const;
-	void TakeSourceTalkerAlias(CDmrmmdvmStreamCacheItem &) const;
-	static std::string TalkerAliasText(const CCallsign &);
-	void AppendDmrIdToBuffer(CBuffer *, uint32_t) const;
-	void AppendDmrRptrIdToBuffer(CBuffer *, uint32_t) const;
-
 	// the repeater's options: static TGs per slot (TS1=26363;TS2=262,2625)
 	void ApplyOptions(CDmrmmdvmClient *, const std::string &options);
 	// the client's slot a packet of this module goes out on now, taking it for the
 	// module; 0: not linked, or the slot carries another call (one call per slot)
 	uint8_t TakeSlotFor(CDmrmmdvmClient *, char mod) const;
-	// a frame of the repeater's own open call keeps its slot
-	void RefreshOwnCall(const SDmrd &, const CIp &);
 	// the module an unmapped TG on this slot goes to
 	char SlotActiveModule(const CDmrmmdvmClient *, uint8_t slot) const;
 
@@ -199,6 +204,11 @@ protected:
 		uint32_t zeroFrames = 0;
 	};
 	std::unordered_map<uint16_t, SPendingCall> m_PendingCalls;
+
+	uint32_t m_DmrdFrom = 0;	// the repeater of the frame DmrdIn has
+	// private frames to the repeaters. The vendor layer calls DmrdIn and RemoveRepeater from
+	// inside its own work, where SendDmrd must not run: they wait here for FlushPrivate
+	std::vector<SDmrd> m_PrivateOut;
 
 	// the repeaters' own callsigns by id (AddRepeater, RemoveRepeater)
 	mutable std::mutex m_VendorMutex;

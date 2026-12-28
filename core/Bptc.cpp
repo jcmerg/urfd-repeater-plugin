@@ -170,6 +170,33 @@ const uint8_t BS_DATA_SYNC[6] = { 0xDF, 0xF5, 0x7D, 0x75, 0xDF, 0x5D };
 // the 196 bits in a 264 bit burst: bits 0..97 and 166..263
 int BurstPos(int i) { return i < 98 ? i : i + 68; }
 
+// one bit wrong in a row or column: the one that makes its parity right again. at: of its first bit, step: to the next
+template <int N, int K>
+bool CorrectOne(Bits &b, int at, int step, void (*parity)(const uint8_t *, uint8_t *))
+{
+    const auto wrong = [&]
+    {
+        uint8_t d[K], p[N - K];
+        for (int i = 0; i < K; i++)
+            d[i] = b[at + i * step];
+        parity(d, p);
+        for (int i = K; i < N; i++)
+            if (p[i - K] != b[at + i * step])
+                return true;
+        return false;
+    };
+    if (!wrong())
+        return false;
+    for (int i = 0; i < N; i++)
+    {
+        b[at + i * step] ^= 1;
+        if (!wrong())
+            return true;
+        b[at + i * step] ^= 1;
+    }
+    return false;
+}
+
 }   // namespace
 
 std::array<uint8_t, 3> Rs129Parity(const std::array<uint8_t, 9> &lc, uint8_t dataType)
@@ -179,6 +206,33 @@ std::array<uint8_t, 3> Rs129Parity(const std::array<uint8_t, 9> &lc, uint8_t dat
     for (auto &x : p)
         x ^= mask;
     return p;
+}
+
+void BptcPutOctets(uint8_t *burst33, const uint8_t *octets12)
+{
+    const Bits inter = Interleave19696(Encode19696(octets12));
+    for (int i = 0; i < 196; i++)
+        SetBit(burst33, BurstPos(i), inter[i]);
+}
+
+void BptcGetOctets(const uint8_t *burst33, uint8_t *octets12)
+{
+    Bits b(196);
+    for (int i = 0; i < 196; i++)
+        b[i] = uint8_t(GetBit(burst33, BurstPos((i * 181) % 196)));
+    // rows of 15 from bit 1: nine of data, four of the columns' parity
+    bool more = true;
+    for (int round = 0; more && round < 5; round++)
+    {
+        more = false;
+        for (int col = 0; col < 15; col++)
+            more |= CorrectOne<13, 9>(b, 1 + col, 15, Hamming1393);
+        for (int row = 0; row < 9; row++)
+            more |= CorrectOne<15, 11>(b, 1 + 15 * row, 1, Hamming15113);
+    }
+    // behind the three reserved bits at the begin of the first row
+    for (int i = 0; i < 96; i++)
+        SetBit(octets12, i, b[1 + 15 * ((i + 3) / 11) + (i + 3) % 11]);
 }
 
 // encode_header_lc / encode_terminator_lc

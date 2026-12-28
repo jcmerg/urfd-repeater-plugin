@@ -139,6 +139,7 @@ void CHyteraMaster::End(uint32_t ip, const char *why)
         return;
     const bool announced = it->second->announced;
     const uint32_t peerId = it->second->peerId;
+    Cut(it->second->pacer->Reset(), "the repeater is gone");
     m_Sessions.erase(it);   // voice, pacer and RDAC state go with it, the pair is free again
     m_PoolFullLogged = false;
     m_EarlyMediaLogged.erase(ip);
@@ -298,12 +299,14 @@ void CHyteraMaster::ResetSession(SHyteraSession &s, Clock now)
     const bool wasAnnounced = s.announced;
     const uint32_t oldId = s.peerId;
     s.voice->Reset();
-    s.pacer->Reset();
+    Cut(s.pacer->Reset(), "the repeater is gone");
     s.dmr.reset();
     s.rdac.reset();
     s.hmtp.reset();
     s.hmtpLearned = false;
     s.lastOutbound = {};
+    s.data = CHyteraData();
+    s.lastDataOut = {};
     s.ForgetLearnedColourCode();
     ApplyColourCode(s);
     s.announced = false;
@@ -473,6 +476,14 @@ void CHyteraMaster::OnMedia(SHyteraSession &s, const uint8_t *p, size_t n, const
     }
     LearnColourCode(s, p, n);
     auto t = s.voice->Translate(p, n);
+    // deviation from hytera_master.py: data has its own translator; group data is dropped
+    const bool data = t.drop == CHyteraVoice::EDrop::DATA && *MediaCallType(p, n) == CALL_PRIVATE;
+    if (data)
+    {
+        t.dmrd = s.data.Translate(p, n, s.peerId, now);
+        if (!t.dmrd)
+            return;   // a repeated burst
+    }
     if (!t.dmrd)
     {
         MediaDropped(t.drop, p, n, from);
@@ -480,11 +491,16 @@ void CHyteraMaster::OnMedia(SHyteraSession &s, const uint8_t *p, size_t n, const
     }
     SDmrd &d = *t.dmrd;
     // _poll_hytera_rssi and _stamp_hytera_rssi: the latest RDAC reading of the slot, when there is one
-    if (s.rdacState)
+    if (s.rdacState && !data)
     {
         s.rdacState->PollRssi(now);
         if (const uint8_t rssi = s.rdacState->Rssi(d.slot))
             d.rssi = rssi;
+    }
+    if (data && !m_Ev.DmrdIn(s, d))
+    {
+        MediaDropped(t.drop, p, n, from);
+        return;
     }
     if (hmtp)
     {
@@ -494,6 +510,8 @@ void CHyteraMaster::OnMedia(SHyteraSession &s, const uint8_t *p, size_t n, const
     else
         s.dmr = from;
     s.lastSeen = now;
+    if (data)
+        return;
     // deviation from hytera_master.py _dispatch_hytera_dmrd: no ACL checks; urfd's gatekeeper and BlockProtocols
     // decide. A private call goes on to the host as with IPSC: the core keeps it for Dial-a-TG control
     m_Ev.DmrdIn(s, d);
@@ -529,7 +547,7 @@ void CHyteraMaster::MediaDropped(CHyteraVoice::EDrop why, const uint8_t *p, size
     {
     case EDrop::DATA:
     {
-        // deviation from hytera_voice.py: SMS and data are a non-goal, dropped (RYSEN translates them)
+        // deviation from hytera_voice.py: group data, and private data that urfd does not carry
         const auto ids = MediaRadioIds(p, n);
         m_Ev.Debug("data dropped: slot " + SlotTypeText(p, n) + " " + TimeslotText(p, n) + " " +
                    (ids ? std::to_string(ids->first) + " -> " + std::to_string(ids->second) : std::string("-")) +
@@ -585,15 +603,24 @@ void CHyteraMaster::SendDmrd(uint32_t peerId, const SDmrd &d, Clock now)
     if (!s || !s->announced)
     {
         OutboundDropped(peerId, "repeater is not registered");
+        if (IsDataDmrd(d))
+            m_Ev.MessageCut(d.streamId, "the repeater is not ready");
         return;
     }
     if (!s->dmr && !s->hmtp)
     {
         OutboundDropped(peerId, "DMR service endpoint has not been negotiated");
+        if (IsDataDmrd(d))
+            m_Ev.MessageCut(d.streamId, "the repeater is not ready");
         return;
     }
     m_OutboundDropped.erase(peerId);
-    s->lastOutbound[d.slot == 2 ? 2 : 1] = now;   // any DMRD of the slot keeps its call open
+    if (IsDataDmrd(d))
+    {
+        SendData(*s, d, now);
+        return;
+    }
+    s->lastOutbound[d.slot == 2 ? 2 : 1] = now;   // any voice DMRD of the slot keeps its call open
     const auto e = s->voice->Encode(d, d.rssi);
     if (!e)
         return;
@@ -606,10 +633,53 @@ void CHyteraMaster::SendDmrd(uint32_t peerId, const SDmrd &d, Clock now)
                        (e->packet[MEDIA_PACKET_TYPE_OFFSET] & PACKET_TYPE_MASK) == PACKET_CALL_START;
     // a replacement stream or an extra header must not dump the 60 ms queue while the repeater is in RF playout
     if (start && s->pacer->IsActive(e->ts))
-        return;
+    {
+        // deviation from hytera_master.py: except by data, which has no terminator; the call begins behind it
+        if (!s->lastDataOut[e->ts])
+            return;
+        if (s->pacer->Queued(e->ts))
+        {
+            s->lastDataOut[e->ts].reset();
+            s->pacer->Enqueue(e->ts, e->packet, now);
+            return;
+        }
+    }
+    s->lastDataOut[e->ts].reset();
     if (start)
-        s->pacer->ResetSlot(e->ts);
+        Cut(s->pacer->ResetSlot(e->ts), "voice on its timeslot");
     s->pacer->SendControl(e->packet);
+}
+
+void CHyteraMaster::Cut(const std::vector<uint32_t> &streams, const char *why)
+{
+    for (const uint32_t stream : streams)
+        m_Ev.MessageCut(stream, why);
+}
+
+bool CHyteraMaster::IsWaiting(uint32_t streamId) const
+{
+    for (const auto &kv : m_Sessions)
+        if (kv.second->pacer->Waits(streamId))
+            return true;
+    return false;
+}
+
+// deviation from hytera_master.py: the first burst goes at once whatever its type (RYSEN: a preamble or header), the
+// others at the cadence of the slot, which stays held until OUTBOUND_GAP_TIMEOUT_S after the last one
+void CHyteraMaster::SendData(SHyteraSession &s, const SDmrd &d, Clock now)
+{
+    const uint8_t ts = d.slot == 2 ? 2 : 1;
+    const Bytes packet = s.data.Encode(d, s.colourCode, d.rssi);
+    s.lastDataOut[ts] = now;
+    if (s.pacer->IsActive(ts) || s.pacer->Queued(ts))
+    {
+        if (!s.pacer->Enqueue(ts, packet, now, d.streamId))
+            m_Ev.MessageCut(d.streamId, "too many messages wait");
+        return;
+    }
+    s.pacer->ResetSlot(ts);
+    s.pacer->SendControl(packet);
+    s.pacer->MarkActive(ts, now);
 }
 
 // hytera_master.py hytera_maintenance_loop
@@ -648,11 +718,18 @@ void CHyteraMaster::Maintenance(Clock now)
                 continue;
             if (auto term = s.voice->SynthesizeTerm(ts))
             {
-                s.pacer->ResetSlot(ts);
+                Cut(s.pacer->ResetSlot(ts), "voice on its timeslot");
                 s.pacer->SendControl(term->packet);
             }
         }
         s.pacer->Poll(now);
+        for (uint8_t ts = 1; ts <= 2; ts++)
+            if (s.lastDataOut[ts] && !s.pacer->Queued(ts) && now >= *s.lastDataOut[ts] + OUTBOUND_GAP_TIMEOUT_S)
+            {
+                s.lastDataOut[ts].reset();
+                if (!s.voice->OutStreamOpen(ts))
+                    s.pacer->ResetSlot(ts);
+            }
     }
 }
 
@@ -670,6 +747,9 @@ Clock CHyteraMaster::NextDeadline() const
         for (uint8_t ts = 1; ts <= 2; ts++)
             if (s.voice->OutStreamOpen(ts))
                 next = std::min(next, s.lastOutbound[ts] + OUTBOUND_GAP_TIMEOUT_S);
+        for (uint8_t ts = 1; ts <= 2; ts++)
+            if (s.lastDataOut[ts] && !s.pacer->Queued(ts))
+                next = std::min(next, *s.lastDataOut[ts] + OUTBOUND_GAP_TIMEOUT_S);
         next = std::min(next, s.pacer->NextDeadline());
     }
     return next;

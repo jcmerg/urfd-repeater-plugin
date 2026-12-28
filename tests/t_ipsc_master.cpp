@@ -7,6 +7,7 @@
 #include <sstream>
 #include <string>
 
+#include "core/DataBurst.h"
 #include "ipsc/IpscConst.h"
 #include "ipsc/IpscMaster.h"
 
@@ -33,7 +34,16 @@ struct CFake : CIpscMasterEvents
     void Send(const SAddr &to, const Bytes &p) override { sent.push_back({to, p}); }
     void Registered(const SIpscSession &s, bool isNew) override { regs.push_back({s.peerId, isNew, s.addr.port}); }
     void Removed(uint32_t id, const char *why) override { removed.push_back({id, why}); }
-    void DmrdIn(const SIpscSession &, const SDmrd &d) override { dmrds.push_back(d); }
+    std::vector<std::pair<uint32_t, std::string>> cut;
+    void MessageCut(uint32_t stream, const char *why) override { cut.push_back({stream, why}); }
+    bool takesData = false;   // [Private] of urfd
+    bool DmrdIn(const SIpscSession &, const SDmrd &d) override
+    {
+        if (!takesData && IsDataDmrd(d))
+            return false;
+        dmrds.push_back(d);
+        return true;
+    }
 };
 
 SIpscMasterConfig Cfg()
@@ -339,6 +349,144 @@ TEST(data_and_xcmp_dropped)
         }
     CHECK_EQ(ev.dmrds.size(), size_t(0));
     CHECK_EQ(m.Sessions().size(), size_t(1));
+}
+
+namespace
+{
+// a confirmed message of an XPR 8400 (tests/t_ipsc_data.cpp, IDs replaced), as if RPT_A had sent it
+std::vector<Bytes> Message()
+{
+    std::vector<Bytes> out;
+    for (const char *h : {"840001e2408012d68712d6870100006ca62080dd6c5461006e330000000006c0000a800a006043a212d68712d687810039d7007646fc",
+                          "840001e2408012d68712d6870100006ca660805e6c55610070130000000008c0000d800a0090444d52474f20544553540000a3ecda7c002e007846cf",
+                          "840001e2408012d68712d6870100006ca660805e6c56610071f30000000013800000"})
+        out.push_back(AsFrom({2, 0, Hex(h)}, RPT_A));
+    return out;
+}
+}
+
+TEST(private_data_to_dmrd_and_back)
+{
+    struct CDbg : CFake { std::vector<std::string> msgs; void Debug(const std::string &s) override { msgs.push_back(s); } };
+    CDbg ev;
+    ev.takesData = true;
+    CIpscMaster m(Cfg(), ev);
+    m.SetCarriesData(true);
+    Register(m, RPT_A, {IP_A, 1});
+    Register(m, RPT_B, {IP_B, 1});
+    for (const Bytes &b : Message())
+        Feed(m, b, {IP_A, 1}, 1);
+    CHECK_EQ(ev.dmrds.size(), size_t(2));
+    CHECK(ev.msgs.empty());   // the packet that ends a call is none that is dropped
+    // from another IP, and as group data
+    for (Bytes b : Message())
+    {
+        Feed(m, b, {IP_B, 1}, 1);
+        b[0] = 0x83;
+        Feed(m, b, {IP_A, 1}, 1);
+    }
+    CHECK_EQ(ev.dmrds.size(), size_t(2));
+    CHECK_EQ(ev.msgs.size(), size_t(6));
+    ev.sent.clear();
+    for (const SDmrd &d : ev.dmrds)
+        m.SendDmrd(RPT_B, d, 10.0);
+    CHECK_EQ(ev.sent.size(), size_t(1));
+    CHECK(m.NextDeadline() < 10.1);
+    m.Maintenance(10.1);
+    CHECK_EQ(ev.sent.size(), size_t(2));
+    for (const SSent &s : ev.sent)
+        CHECK(s.to.ip == IP_B && s.pkt.size() >= 50 && s.pkt[0] == PRIVATE_DATA);
+}
+
+TEST(private_data_that_does_not_go_out_is_reported)
+{
+    using Cut = std::vector<std::pair<uint32_t, std::string>>;
+    CFake in;
+    in.takesData = true;
+    CIpscMaster other(Cfg(), in);
+    Register(other, RPT_A, {IP_A, 1});
+    for (const Bytes &b : Message())
+        Feed(other, b, {IP_A, 1}, 1);
+    CHECK_EQ(in.dmrds.size(), size_t(2));
+    if (in.dmrds.size() != 2)
+        return;
+    const auto send = [&](CIpscMaster &m, uint32_t stream, Clock now)
+    {
+        for (SDmrd d : in.dmrds)
+        {
+            d.streamId = stream;
+            m.SendDmrd(RPT_A, d, now);
+        }
+    };
+    CFake ev;
+    CIpscMaster m(Cfg(), ev);
+    send(m, 5, 9.0);
+    CHECK(ev.cut == (Cut{{5, "the repeater is gone"}, {5, "the repeater is gone"}}));
+    ev.cut.clear();
+    Register(m, RPT_A, {IP_A, 1});
+    // two messages, the second waits behind the first
+    send(m, 6, 10.0);
+    send(m, 7, 10.1);
+    m.Maintenance(10.2);
+    CHECK(!m.IsWaiting(6) && m.IsWaiting(7));
+    CHECK(ev.cut.empty());
+    SDmrd voice;
+    voice.src = 1234567;
+    voice.dst = 1234568;
+    voice.unit = true;
+    voice.frameType = 2;
+    voice.dtypeVseq = 1;
+    voice.slot = 1;      // the other slot
+    m.SendDmrd(RPT_A, voice, 10.3);
+    CHECK(ev.cut.empty() && m.IsWaiting(7));
+    voice.slot = 2;
+    m.SendDmrd(RPT_A, voice, 10.4);
+    m.SendDmrd(RPT_A, voice, 10.5);
+    CHECK(ev.cut == (Cut{{7, "voice on its timeslot"}}));
+    CHECK(!m.IsWaiting(7));
+    // the session ends
+    ev.cut.clear();
+    send(m, 8, 10.6);
+    CHECK(m.IsWaiting(8));
+    m.Drop(RPT_A, "dropped");
+    CHECK(ev.cut == (Cut{{8, "the repeater is gone"}}));
+    CHECK(!m.IsWaiting(8));
+}
+
+TEST(private_data_urfd_does_not_carry_is_dropped_with_debug)
+{
+    struct CDbg : CFake { std::vector<std::string> msgs; void Debug(const std::string &s) override { msgs.push_back(s); } };
+    CDbg ev;
+    CIpscMaster m(Cfg(), ev);
+    Register(m, RPT_A, {IP_A, 1});
+    for (const Bytes &b : Message())
+        Feed(m, b, {IP_A, 1}, 1);
+    CHECK(ev.dmrds.empty());
+    CHECK_EQ(ev.msgs.size(), size_t(3));
+    for (const std::string &t : ev.msgs)
+        CHECK(t.find("0x84 from ") == 0 && t.find(" dropped") != std::string::npos);
+}
+
+// the data bit of the flags, dmrgo v2.0.8 ipsc (MIT, Copyright (c) 2023-2026 Jacob McSwain)
+TEST(master_offers_data_only_when_it_carries_it)
+{
+    CFake ev;
+    CIpscMaster m(Cfg(), ev);
+    for (const bool on : {false, true})
+    {
+        m.SetCarriesData(on);
+        ev.sent.clear();
+        Register(m, RPT_A, {IP_A, 1});
+        Feed(m, Req(MASTER_ALIVE_REQ, RPT_A), {IP_A, 1}, 1);
+        size_t replies = 0;
+        for (const SSent &s : ev.sent)
+            if (s.pkt[0] == MASTER_REG_REPLY || s.pkt[0] == MASTER_ALIVE_REPLY)
+            {
+                replies++;
+                CHECK_EQ(int(s.pkt[9]), on ? 0x0D : 0x05);
+            }
+        CHECK_EQ(replies, size_t(2));
+    }
 }
 
 TEST(group_voice_to_dmrd)

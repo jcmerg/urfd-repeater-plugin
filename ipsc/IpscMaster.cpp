@@ -19,13 +19,6 @@ void Put32(Bytes &b, uint32_t v)
         b.push_back(uint8_t(v >> s));
 }
 
-// MASTER_REG_REPLY / MASTER_ALIVE_REPLY carry the mode byte and flags of the master (_ts_flags)
-void PutTsFlags(Bytes &b)
-{
-    b.push_back(DEFAULT_IPSC_MODE_BYTE);
-    b.insert(b.end(), DEFAULT_IPSC_FLAGS_BYTES.begin(), DEFAULT_IPSC_FLAGS_BYTES.end());
-}
-
 std::unique_ptr<CIpscAuth> MakeAuth(const SIpscMasterConfig &c)
 {
     return std::unique_ptr<CIpscAuth>(new CIpscAuth(c.authKey ? &*c.authKey : nullptr));
@@ -43,6 +36,16 @@ std::optional<uint8_t> ConfiguredColourCode(const SIpscMasterConfig &c, uint32_t
 
 CIpscMaster::CIpscMaster(const SIpscMasterConfig &cfg, CIpscMasterEvents &ev) : m_Cfg(cfg), m_Ev(ev), m_Auth(MakeAuth(cfg))
 {
+}
+
+// MASTER_REG_REPLY / MASTER_ALIVE_REPLY carry the mode byte and flags of the master (_ts_flags)
+void CIpscMaster::PutTsFlags(Bytes &b) const
+{
+    b.push_back(DEFAULT_IPSC_MODE_BYTE);
+    b.insert(b.end(), DEFAULT_IPSC_FLAGS_BYTES.begin(), DEFAULT_IPSC_FLAGS_BYTES.end());
+    // deviation from ipsc_master.py, which has voice alone
+    if (m_CarriesData)
+        b.back() |= FLAG_DATA;
 }
 
 void CIpscMaster::SendPacket(const SAddr &to, const Bytes &packet)
@@ -64,12 +67,19 @@ void CIpscMaster::ApplyColourCode(SIpscSession &s)
     s.ApplyColourSource(ConfiguredColourCode(m_Cfg, s.peerId), m_Cfg.colourCode);
     if (s.voice)
         s.voice->SetColourCode(s.colourCode);
+    if (s.data)
+        s.data->SetColourCode(s.colourCode);
 }
 
 void CIpscMaster::Remove(uint32_t peerId, const char *why)
 {
-    if (m_Sessions.erase(peerId))   // the session's voice goes with it (RYSEN resets it when the last peer leaves)
-        m_Ev.Removed(peerId, why);
+    const auto it = m_Sessions.find(peerId);
+    if (it == m_Sessions.end())
+        return;
+    for (const uint32_t stream : it->second->data->Waiting())
+        m_Ev.MessageCut(stream, "the repeater is gone");
+    m_Sessions.erase(it);   // the session's voice goes with it (RYSEN resets it when the last peer leaves)
+    m_Ev.Removed(peerId, why);
 }
 
 void CIpscMaster::Datagram(const uint8_t *p, size_t n, const SAddr &from, Clock now)
@@ -113,9 +123,10 @@ void CIpscMaster::Datagram(const uint8_t *p, size_t n, const SAddr &from, Clock 
     case DE_REG_REQ:         OnDeRegReq(p, n, from); break;
     case GROUP_VOICE:        OnVoice(p, n, from, false); break;
     case PRIVATE_VOICE:      OnVoice(p, n, from, true); break;
+    case PRIVATE_DATA:       OnData(p, n, from); break;
     case MASTER_REG_REPLY: case PEER_LIST_REPLY: case MASTER_ALIVE_REPLY: case DE_REG_REPLY:
         break;
-    default:   // group/private data and unknown opcodes are dropped
+    default:   // group data and unknown opcodes are dropped
         m_Ev.Debug(OpcodeName(opcode) + " from " + AddrText(from) + " len=" + std::to_string(n) + " dropped");
         break;
     }
@@ -147,10 +158,12 @@ void CIpscMaster::OnRegReq(const uint8_t *p, size_t n, const SAddr &from, Clock 
         s->since = now;
         s->voice.reset(new CIpscVoice(m_Cfg.masterId, m_Cfg.tsPreferCallInfo));
         s->voice->SetSendAlias(m_Cfg.talkerAlias);
+        s->data.reset(new CIpscData(m_Cfg.masterId));
         ApplyColourCode(*s);
         SIpscSession *raw = s.get();
         // the session signs and sends what its translator builds, to the address the session has now
         s->voice->SetSend([this, raw](const Bytes &pkt) { SendPacket(raw->addr, pkt); });
+        s->data->SetSend([this, raw](const Bytes &pkt) { SendPacket(raw->addr, pkt); });
         it = m_Sessions.emplace(peerId, std::move(s)).first;
     }
     SIpscSession &s = *it->second;
@@ -277,6 +290,7 @@ void CIpscMaster::OnVoice(const uint8_t *p, size_t n, const SAddr &from, bool pr
         const std::string line = s.LearnFromField(*cc, ConfiguredColourCode(m_Cfg, peerId), m_Cfg.colourCode,
                                                   "repeater " + std::to_string(peerId), trusted);
         s.voice->SetColourCode(s.colourCode);
+        s.data->SetColourCode(s.colourCode);
         if (!line.empty())
             m_Ev.Info(line);
     }
@@ -285,13 +299,53 @@ void CIpscMaster::OnVoice(const uint8_t *p, size_t n, const SAddr &from, bool pr
     m_Ev.DmrdIn(s, *d);
 }
 
+// deviation from ipsc_master.py, which drops data: private data goes to urfd when that carries it
+void CIpscMaster::OnData(const uint8_t *p, size_t n, const SAddr &from)
+{
+    if (n >= GV_MIN_LEN)
+    {
+        const auto it = m_Sessions.find(Get32(p + 1));
+        if (it != m_Sessions.end() && it->second->addr.ip == from.ip)
+        {
+            const auto d = it->second->data->Translate(p, n, it->first);
+            if (d ? m_Ev.DmrdIn(*it->second, *d) : m_CarriesData && p[GV_BURST_TYPE_OFF] == BURST_SYNC_LOST)
+                return;
+        }
+    }
+    m_Ev.Debug(OpcodeName(p[0]) + " from " + AddrText(from) + " len=" + std::to_string(n) + " dropped");
+}
+
 void CIpscMaster::SendDmrd(uint32_t peerId, const SDmrd &d, Clock now)
 {
     // deviation from ipsc_master.py: each session has its own translator, so the voice for a repeater goes to
     // that repeater only (RYSEN sends to every peer; ipsc_proxy.py kept one master per repeater)
     auto it = m_Sessions.find(peerId);
-    if (it != m_Sessions.end())
-        it->second->voice->HandleOutbound(d, now);
+    if (it == m_Sessions.end())
+    {
+        if (IsDataDmrd(d))
+            m_Ev.MessageCut(d.streamId, "the repeater is gone");
+        return;
+    }
+    if (IsDataDmrd(d))
+    {
+        if (!it->second->data->HandleOutbound(d, now))
+            m_Ev.MessageCut(d.streamId, "too many messages wait");
+        return;
+    }
+    for (const uint32_t stream : it->second->data->VoiceOut(d.slot, now))
+        m_Ev.MessageCut(stream, "voice on its timeslot");
+    it->second->voice->HandleOutbound(d, now);
+}
+
+bool CIpscMaster::IsWaiting(uint32_t streamId) const
+{
+    for (const auto &kv : m_Sessions)
+    {
+        const auto waiting = kv.second->data->Waiting();
+        if (std::find(waiting.begin(), waiting.end(), streamId) != waiting.end())
+            return true;
+    }
+    return false;
 }
 
 void CIpscMaster::Maintenance(Clock now)
@@ -303,7 +357,10 @@ void CIpscMaster::Maintenance(Clock now)
     for (uint32_t id : timedOut)
         Remove(id, "timeout");
     for (const auto &kv : m_Sessions)
+    {
         kv.second->voice->Poll(now);
+        kv.second->data->Poll(now);
+    }
 }
 
 Clock CIpscMaster::NextDeadline() const
@@ -313,6 +370,7 @@ Clock CIpscMaster::NextDeadline() const
     {
         next = std::min(next, kv.second->lastKa + m_Cfg.keepaliveTimeout);
         next = std::min(next, kv.second->voice->NextDeadline());
+        next = std::min(next, kv.second->data->NextDeadline());
     }
     return next;
 }

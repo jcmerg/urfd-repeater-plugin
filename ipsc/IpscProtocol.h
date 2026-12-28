@@ -75,7 +75,8 @@ public:
 
 protected:
 	// urfd -> repeater
-	void SendDmrd(const SDmrd &, CRepeaterClient &) override;
+	void SendDmrd(const SDmrd &) override;
+	bool IsDataWaiting(uint32_t streamId) const override;
 	// the IPSC master keeps its repeaters alive itself
 	void HandleKeepalives(void) override {}
 
@@ -83,7 +84,8 @@ protected:
 	void Send(const SAddr &to, const Bytes &signedPacket) override;
 	void Registered(const SIpscSession &s, bool isNew) override;
 	void Removed(uint32_t peerId, const char *why) override;
-	void DmrdIn(const SIpscSession &s, const SDmrd &d) override;
+	void MessageCut(uint32_t streamId, const char *why) override { CutPrivateMessage(streamId, why); }
+	bool DmrdIn(const SIpscSession &s, const SDmrd &d) override;
 	void Debug(const std::string &) override;
 	void Info(const std::string &) override;
 

@@ -18,6 +18,10 @@ std::array<uint8_t, 3> Rs129Parity(const std::array<uint8_t, 9> &lc, uint8_t dat
 // full LC (9 bytes) -> the 196 BPTC bits (25 bytes, MSB first, the last 4 bits are 0)
 std::array<uint8_t, 25> BptcEncodeLc(const std::array<uint8_t, 9> &lc, uint8_t dataType);
 
+// any 12 octets <-> the 196 BPTC bits, in a burst (bits 0..97 and 166..263): encode_19696, and its way back, which
+// corrects what the Hamming rows and columns can. Whether the octets are right only their CRC tells
+void BptcPutOctets(uint8_t *burst33, const uint8_t *octets12);
+void BptcGetOctets(const uint8_t *burst33, uint8_t *octets12);
 // the 33 byte burst of a voice header/terminator: BPTC info bits, slot type (colour code cc) and data sync
 std::array<uint8_t, 33> BptcBuildBurst(const std::array<uint8_t, 9> &lc, uint8_t dataType, uint8_t cc = 1);
 

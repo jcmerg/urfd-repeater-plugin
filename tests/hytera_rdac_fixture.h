@@ -12,12 +12,12 @@
 #include "tests/hex.h"
 
 // Capture of an IPSC2 link, as in RYSEN test_rdac_rssi_poll_matches_ipsc2_and_stamps_the_busy_slot
-// (test_hytera_inbound.py:939-1015), unchanged. Repeater ID 235287 (0x039717), slot 2 at -71 dBm, later -84 dBm.
+// (test_hytera_inbound.py:939-1015), the repeater ID replaced by 123461 (0x01e245), slot 2 at -71 dBm, later -84 dBm.
 inline const char *RDAC_CAPTURE_RSSI_REQUEST = "7e040000201000060019d91b02d40206006400000001807103";
 inline const char *RDAC_CAPTURE_HRNP_ACK_6   = "7e04001020100006000c61c9";
-inline const char *RDAC_CAPTURE_RSSI_REPLY   = "7e040000102000060022b92f02d4820f0000179703000180000048c300008ec24003";
-inline const char *RDAC_CAPTURE_RSSI_LATER   = "7e040000102000180022b91d02d4820f0000179703000180000048c30000a8c22603";
-inline const char *RDAC_CAPTURE_CALL_START   = "7e040000102000050019d12402d6020600179703000201a003";
+inline const char *RDAC_CAPTURE_RSSI_REPLY   = "7e04000010200006002203e402d4820f000045e201000180000048c300008ec2c903";
+inline const char *RDAC_CAPTURE_RSSI_LATER   = "7e04000010200018002203d202d4820f000045e201000180000048c30000a8c2af03";
+inline const char *RDAC_CAPTURE_CALL_START   = "7e040000102000050019866f02d602060045e2010002012903";
 inline const char *RDAC_CAPTURE_REPEATER_ACK = "7e04001010200005000c71ba";
 
 // the HRNP data packet with the RDAC response prefix and the repeater ID at 18 (24 bit, little endian)

@@ -1324,6 +1324,32 @@ TEST(late_entry_skips_corrupt_burst_e_lc)
     }
 }
 
+// byte 17 bit 7, privacy (dmrgo v2.0.8 transport/ipsc CallInfo): what urfd tells an encrypted private call by, the
+// service options of the header's LC and, on late entry, the PI bit of the EMB
+TEST(encrypted_private_call_shows_in_header_and_emb)
+{
+    for (bool priv : {true, false})
+        for (bool privacy : {true, false})
+        {
+            CIpscVoice tr(MASTER_ID);
+            SPkt o;
+            o.priv = priv;
+            Bytes head = HeadPkt(o);
+            Bytes burst = VoicePkt(4, o);
+            for (Bytes *p : {&head, &burst})
+                (*p)[17] = uint8_t(((*p)[17] & 0x7F) | (privacy ? 0x80 : 0x00));
+            CIpscVoice late(MASTER_ID);
+            const auto h = In(tr, head, priv), b = In(late, burst, priv);
+            CHECK(h && b);
+            if (!h || !b)
+                return;
+            std::array<uint8_t, 9> lc{};
+            CHECK(BptcDecodeLc(h->payload.data(), lc));
+            CHECK_EQ(int(lc[2] & 0x40), priv && privacy ? 0x40 : 0x00);
+            CHECK_EQ(bool(Qr1676Decode(BurstEmb(b->payload.data())).data & 0x04), priv && privacy);
+        }
+}
+
 TEST(private_call_full_and_late_entry)
 {
     const auto lines = ReadIpscLines("pvt_ipsc_in.txt");

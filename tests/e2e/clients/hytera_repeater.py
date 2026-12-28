@@ -30,7 +30,7 @@ group call it receives on TS2 TG 9002, 2 s after the call's terminator, as DMRli
 GROUP_REPEAT (playback.py) does. It needs no e2e suite: it replays the received bytes.
 
 The vectors: load_hex(name) reads $HYTERA_VECTORS/<name> (tests/vectors/hytera, RYSEN's
-captures unchanged, see its README).
+captures with made-up IDs, see its README).
 """
 import argparse
 import os
@@ -89,6 +89,7 @@ CALL_GROUP = 0x01
 SLOT_VOICE_LC_HEADER = 0x1111
 SLOT_VOICE_LC_TERMINATOR = 0x2222
 SLOT_VOICE = [0x7777, 0x8888, 0x9999, 0xAAAA, 0xBBBB, 0xCCCC]    # bursts A..F
+SLOT_DATA = {3: 0x3333, 6: 0x4444, 7: 0x5555, 8: 0x6666}         # by the data type of the burst
 SLOT_WAKEUP = 0xDDDD
 SLOT_HYTERA_SYNC = 0xEEEE
 
@@ -117,9 +118,9 @@ RDAC_RSSI_TS1_OFFSET = 26
 RDAC_RSSI_TS2_OFFSET = 30
 # the RSSI reply and the D6 call state event of the IPSC2 capture (RYSEN
 # tests/test_hytera_inbound.py test_rdac_rssi_poll_matches_ipsc2_and_stamps_the_busy_slot);
-# capture values: repeater ID 235287 at 18 (reply) and 17 (event), replaced by this repeater's
-RDAC_RSSI_REPLY_CAPTURE = bytes.fromhex("7e040000102000060022b92f02d4820f0000179703000180000048c300008ec24003")
-RDAC_CALL_STATE_CAPTURE = bytes.fromhex("7e040000102000050019d12402d6020600179703000201a003")
+# the capture has a made-up repeater ID, 123461, at 18 (reply) and 17 (event), replaced by this repeater's
+RDAC_RSSI_REPLY_CAPTURE = bytes.fromhex("7e04000010200006002203e402d4820f000045e201000180000048c300008ec2c903")
+RDAC_CALL_STATE_CAPTURE = bytes.fromhex("7e040000102000050019866f02d602060045e2010002012903")
 
 KEEPALIVE_INTERVAL = 5.0
 SLOT_INTERVAL = 0.060
@@ -339,6 +340,8 @@ class HyteraRepeater:
         self.coll = {}                       # ts -> (EmbeddedCollector, talker alias blocks, superframe)
         self.last_rx = 0.0
         self.unknown = []
+        self.data = []                     # (time, media body) of private data
+        self.tx_lock = threading.Lock()    # of seq: calls on both slots are built in threads of their own
         self.on_call = None                  # callback(Call) at a terminator (playback)
         self.templates = None
 
@@ -540,6 +543,10 @@ class HyteraRepeater:
         src, dst = media_ids(p)
         private = p[MEDIA_CALL_TYPE_OFFSET] == CALL_PRIVATE
         done = None
+        if slot in SLOT_DATA.values():
+            with self.lock:
+                self.data.append((now, bytes(p)))
+            return
         with self.lock:
             self.last_rx = now
             c = self.cur.get(ts)
@@ -634,6 +641,7 @@ class HyteraRepeater:
         with self.lock:
             self.calls = []
             self.cur = {}
+            self.data = []
 
     # ------------------------------------------------------------ transmit
     def _media_out(self, body):
@@ -690,7 +698,9 @@ class HyteraRepeater:
                   start_event=None):
         """A call in real time, a packet every 60 ms. term False: no terminator (the repeater
         stops sending)."""
-        pkts = self.build_call(src, tg, ts, ambe72_frames, private, alias, gps_lc, term)
+        # in one go: a jump of the wire sequence within a call is a new call for the master
+        with self.tx_lock:
+            pkts = self.build_call(src, tg, ts, ambe72_frames, private, alias, gps_lc, term)
         if start_event is not None:
             start_event.wait()
         self._paced([p for _, p in pkts])
@@ -708,6 +718,49 @@ class HyteraRepeater:
     def send_raw(self, lines):
         """Packets as they are (bytes or hex lines), one every 60 ms, on the media path."""
         self._paced([bytes.fromhex(x) if isinstance(x, str) else bytes(x) for x in lines])
+
+    def send_data(self, src, dst, ts, bursts):
+        """A private message [(data type, 33 byte burst)], a packet every 60 ms, each on the line of the
+        captured SMS (sms_private_hello_ts1.hex, the rate 3/4 block sms_private_pd685g_34_ts2.hex) for its slot type."""
+        dmr = _dmr()
+        lines = {p[18:20]: p for p in load_hex("sms_private_hello_ts1.hex") + load_hex("sms_private_pd685g_34_ts2.hex")}
+        out = []
+        for dt, burst in bursts:
+            p = bytearray(lines[SLOT_DATA[dt].to_bytes(2, "big")])
+            self.seq = (self.seq + 1) & 0xFFFFFFFF
+            p[MEDIA_SEQUENCE_OFFSET:MEDIA_SEQUENCE_OFFSET + 4] = self.seq.to_bytes(4, "little")
+            p[MEDIA_ROUTING_TS_OFFSET] = ts
+            p[MEDIA_TIMESLOT_OFFSET:MEDIA_TIMESLOT_OFFSET + 2] = TIMESLOT_2 if ts == 2 else TIMESLOT_1
+            bits = dmr.to_bits(burst)
+            p[MEDIA_PAYLOAD_OFFSET:MEDIA_PAYLOAD_OFFSET + MEDIA_PAYLOAD_LEN] = burst_to_payload(
+                dmr.slot_burst(bits[:98] + bits[166:], dt, self.cc, dmr.SYNC_BS_DATA))
+            p[MEDIA_CALL_TYPE_OFFSET] = CALL_PRIVATE
+            p[MEDIA_DESTINATION_OFFSET:MEDIA_DESTINATION_OFFSET + 4] = (dst << 8).to_bytes(4, "little")
+            p[MEDIA_SOURCE_OFFSET:MEDIA_SOURCE_OFFSET + 4] = (src << 8).to_bytes(4, "little")
+            out.append(bytes(p))
+        self._paced(out)
+
+    def data_packets(self, ts):
+        """The private data the master sent on this slot, as MMDVMClient.data_packets has it: the burst on
+        colour code 1. A message begins with sequence 0."""
+        dmr = _dmr()
+        out, sid = [], 0
+        with self.lock:
+            data = list(self.data)
+        for t, p in data:
+            if p[MEDIA_TIMESLOT_OFFSET:MEDIA_TIMESLOT_OFFSET + 2] != (TIMESLOT_2 if ts == 2 else TIMESLOT_1):
+                continue
+            seq = int.from_bytes(p[MEDIA_SEQUENCE_OFFSET:MEDIA_SEQUENCE_OFFSET + 4], "little")
+            sid += seq == 0
+            burst = payload_to_burst(p[MEDIA_PAYLOAD_OFFSET:MEDIA_PAYLOAD_OFFSET + MEDIA_PAYLOAD_LEN])
+            bits = dmr.to_bits(burst)
+            cc, dt, wrong = dmr.golay2087_decode(bits[98:108] + bits[156:166])
+            assert (cc, wrong) == (self.cc, 0) and SLOT_DATA[dt] == int.from_bytes(p[18:20], "big"), p.hex()
+            assert p[MEDIA_PACKET_TYPE_OFFSET] == 1 and p[MEDIA_ROUTING_TS_OFFSET] == ts, p.hex()
+            src, dst = media_ids(p)
+            out.append({"dt": dt, "burst": dmr.slot_burst(bits[:98] + bits[166:], dt), "seq": seq, "src": src, "dst": dst,
+                        "private": p[MEDIA_CALL_TYPE_OFFSET] == CALL_PRIVATE, "sid": str(sid), "t": t})
+        return out
 
     # ------------------------------------------------------------ playback
     def replay(self, call):

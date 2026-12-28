@@ -5,10 +5,9 @@
 // (RYSEN 4af599c, GPLv3), Copyright (C) 2026 Shane Daley, M0VUB <shane@freestar.network>, for many repeaters on
 // one master.
 //
-// Not ported: the SMS outbound tests (private_sms_csbk_is_sent_to_repeater, obp_sms_*, hotspot_sms_*),
-// midstream_join_replaces_stale_queue_and_buffers_three_bursts, trace_skips_voice_hex_and_logs_sms,
-// private_sms_is_dispatched_not_dumped (SMS and data are a non-goal: here they are dropped), the proxy-control and
-// selfcare tests, and the isolate and explicit-triple tests of test_hytera_proxy.py.
+// Not ported: the SMS tests on joined streams (obp_sms_*, hotspot_sms_*),
+// midstream_join_replaces_stale_queue_and_buffers_three_bursts, trace_skips_voice_hex_and_logs_sms, the
+// proxy-control and selfcare tests, and the isolate and explicit-triple tests of test_hytera_proxy.py.
 #include "tests/check.h"
 
 #include <algorithm>
@@ -20,6 +19,7 @@
 #include "core/Bptc.h"
 #include "core/ColourCode.h"
 #include "core/Dmrd.h"
+#include "hytera/HyteraData.h"
 #include "hytera/HyteraVoice.h"
 #include "hytera/HyteraConst.h"
 #include "hytera/HyteraMaster.h"
@@ -64,7 +64,16 @@ struct CFake : CHyteraMasterEvents
         regs.push_back({s.peerId, isNew, s.rdacState ? s.rdacState->Meta().callsign : std::string(), s.clientAddr});
     }
     void Removed(uint32_t id, const char *why) override { removed.push_back({id, why}); }
-    void DmrdIn(const SHyteraSession &s, const SDmrd &d) override { in.push_back({s.peerId, d}); }
+    std::vector<std::pair<uint32_t, std::string>> cut;
+    void MessageCut(uint32_t stream, const char *why) override { cut.push_back({stream, why}); }
+    bool takesData = false;   // [Private] of urfd
+    bool DmrdIn(const SHyteraSession &s, const SDmrd &d) override
+    {
+        if (!takesData && IsDataDmrd(d))
+            return false;
+        in.push_back({s.peerId, d});
+        return true;
+    }
     void Debug(const std::string &s) override { debug.push_back(s); }
     void Info(const std::string &s) override { info.push_back(s); }
 };
@@ -831,7 +840,7 @@ TEST(registered_dmr_endpoint_dispatches_group_voice)
         CHECK_EQ(ev.in[0].peerId, RPT_A);
         CHECK_EQ(d.rptr, RPT_A);
         // values from the capture TS1_FIXTURES['header'], RYSEN tests/test_hytera_inbound.py (4af599c)
-        CHECK_EQ(d.src, 2348831u);
+        CHECK_EQ(d.src, 1234567u);
         CHECK_EQ(d.dst, 235u);
         CHECK_EQ(d.seq, 0);
         CHECK_EQ(d.slot, 1);
@@ -855,7 +864,7 @@ TEST(registered_dmr_endpoint_dispatches_private_voice)
     {
         const SDmrd &d = ev.in[0].d;
         CHECK_EQ(d.rptr, RPT_A);
-        CHECK_EQ(d.src, 2348831u);   // value from the capture TS1_FIXTURES['header']
+        CHECK_EQ(d.src, 1234567u);   // value from the capture TS1_FIXTURES['header']
         CHECK_EQ(d.dst, 9001u);
         CHECK_EQ(d.slot, 1);
         CHECK(d.unit);   // a private call goes on to the host, which keeps it for Dial-a-TG control (as IPSC)
@@ -926,8 +935,45 @@ TEST(sms_is_dropped_with_debug)
     CHECK(ev.in.empty());
     CHECK_EQ(Containing(ev.debug, "data dropped"), lines.size());
     CHECK_EQ(Containing(ev.debug, "unknown media"), size_t(0));
-    // the capture's header comment: 2348831 -> 2345875 on TS1, a 3333 preamble first
-    CHECK_EQ(Containing(ev.debug, "data dropped: slot 0x3333 ts1 2348831 -> 2345875"), size_t(4));
+    // the capture's header comment: 1234567 -> 1234568 on TS1, a 3333 preamble first
+    CHECK_EQ(Containing(ev.debug, "data dropped: slot 0x3333 ts1 1234567 -> 1234568"), size_t(4));
+}
+
+TEST(private_sms_is_taken_and_group_data_is_not)
+{
+    CFake ev;
+    ev.takesData = true;
+    CHyteraMaster m(MediaCfg(), ev);
+    Setup(m, ev);
+    auto lines = ReadHexLines("tests/vectors/hytera/sms_private_hello_ts1.hex");
+    for (const Bytes &b : lines)
+        Media(m, ev, b);
+    CHECK_EQ(ev.in.size(), lines.size());
+    CHECK(ev.debug.empty());
+    ev.in.clear();
+    for (Bytes &b : lines)
+    {
+        b[MEDIA_CALL_TYPE_OFFSET] = CALL_GROUP;
+        Media(m, ev, b);
+    }
+    CHECK(ev.in.empty());
+    CHECK_EQ(Containing(ev.debug, "data dropped"), lines.size());
+}
+
+TEST(data_in_a_call_leaves_the_call_alone)
+{
+    CFake ev;
+    ev.takesData = true;
+    CHyteraMaster m(MediaCfg(), ev);
+    Setup(m, ev);
+    const auto sms = ReadHexLines("tests/vectors/hytera/sms_private_hello_ts1.hex");
+    Media(m, ev, FromHex(TS1_HEADER));
+    for (const Bytes &b : sms)
+        Media(m, ev, b);
+    Media(m, ev, FromHex(TS1_A));
+    CHECK_EQ(ev.in.size(), sms.size() + 2);
+    if (ev.in.size() == sms.size() + 2)
+        CHECK_EQ(ev.in.back().d.streamId, ev.in.front().d.streamId);
 }
 
 TEST(duplicate_is_silent)
@@ -1169,6 +1215,137 @@ TEST(outbound_needs_an_endpoint)
     CHECK_EQ(ev.sent.size(), size_t(1));
 }
 
+namespace
+{
+// the DMRDs of the captured SMS, which urfd gives for a repeater
+std::vector<SDmrd> SmsOut(uint32_t stream)
+{
+    CHyteraData d;
+    std::vector<SDmrd> out;
+    for (const Bytes &b : ReadHexLines("tests/vectors/hytera/sms_private_hello_ts1.hex"))
+        if (auto x = d.Translate(b.data(), b.size(), RPT_A, 1.0))
+        {
+            out.push_back(*x);
+            out.back().streamId = stream;
+        }
+    return out;
+}
+}
+
+TEST(sms_goes_out_paced_and_gives_the_slot_back)
+{
+    CFake ev;
+    CHyteraMaster m(MediaCfg(), ev);
+    Setup(m, ev);
+    const auto sms = SmsOut(0x0A0B0C0D);
+    CHECK_EQ(sms.size(), size_t(10));
+    if (sms.size() != 10)
+        return;
+    // the first at once, the others 60 ms apart although they came at once
+    for (const SDmrd &d : sms)
+        Out(m, ev, RPT_A, d, 10.0);
+    CHECK_EQ(ev.sent.size(), size_t(1));
+    for (int i = 1; i <= 80; i++)
+        Tick(m, ev, 10.0 + 0.01 * i);
+    CHECK_EQ(ev.sent.size(), size_t(10));
+    for (size_t i = 0; i < ev.sent.size() && i < 10; i++)
+    {
+        CHECK_EQ(int(ev.sent[i].pkt[MEDIA_SEQUENCE_OFFSET]), int(i));
+        CHECK_EQ(int(*DataSlotDtype(SlotType(ev.sent[i].pkt))), int(sms[i].dtypeVseq));
+        if (i)
+            CHECK(ev.sent[i].t - ev.sent[i - 1].t > 0.045 && ev.sent[i].t - ev.sent[i - 1].t < 0.075);
+    }
+    // the slot is free again after the gap: the next call has its start buffer
+    CHECK(m.NextDeadline() < 13.0);
+    Tick(m, ev, 12.5);
+    CHECK(m.NextDeadline() > 13.0);
+    ev.sent.clear();
+    Out(m, ev, RPT_A, Dmrd(0x21, 0x10203050), 13.0);
+    CHECK_EQ(ev.sent.size(), size_t(1));
+    Out(m, ev, RPT_A, Dmrd(0x10, 0x10203050), 13.0);
+    Tick(m, ev, 13.1);
+    CHECK_EQ(ev.sent.size(), size_t(1));
+    Tick(m, ev, 13.181);
+    CHECK_EQ(ev.sent.size(), size_t(2));
+}
+
+TEST(call_after_sms_keeps_its_header)
+{
+    CFake ev;
+    CHyteraMaster m(MediaCfg(), ev);
+    Setup(m, ev);
+    const auto sms = SmsOut(0x0A0B0C0D);
+    if (sms.size() != 10)
+    {
+        CHECK(false);
+        return;
+    }
+    // right behind the last burst
+    Out(m, ev, RPT_A, sms[4], 10.0);
+    Out(m, ev, RPT_A, Dmrd(0x21, 0x10203050), 10.3);
+    CHECK_EQ(ev.sent.size(), size_t(2));
+    if (ev.sent.size() == 2)
+        CHECK_EQ(SlotType(ev.sent[1].pkt), SLOT_VOICE_LC_HEADER);
+    // before the last burst is out: behind it, and no burst is lost to the voice
+    CFake ev2;
+    CHyteraMaster m2(MediaCfg(), ev2);
+    Setup(m2, ev2);
+    for (const SDmrd &d : sms)
+        Out(m2, ev2, RPT_A, d, 10.0);
+    Out(m2, ev2, RPT_A, Dmrd(0x21, 0x10203050), 10.0);
+    Out(m2, ev2, RPT_A, Dmrd(0x10, 0x10203050), 10.0);
+    for (int i = 1; i <= 100; i++)
+        Tick(m2, ev2, 10.0 + 0.01 * i);
+    CHECK_EQ(ev2.sent.size(), size_t(12));
+    if (ev2.sent.size() == 12)
+    {
+        CHECK_EQ(SlotType(ev2.sent[9].pkt), SLOT_DATA_BLOCK);
+        CHECK_EQ(SlotType(ev2.sent[10].pkt), SLOT_VOICE_LC_HEADER);
+        CHECK_EQ(SlotType(ev2.sent[11].pkt), SLOT_VOICE_A);
+    }
+}
+
+TEST(sms_that_does_not_go_out_is_reported)
+{
+    const uint32_t A = 0x0A0B0C0D, B = 0x0A0B0C0E;
+    const auto a = SmsOut(A), b = SmsOut(B);
+    using Cut = std::vector<std::pair<uint32_t, std::string>>;
+    // the repeater ends its session, or begins a new one, while bursts of both wait
+    for (const bool again : {false, true})
+    {
+        CFake ev;
+        CHyteraMaster m(MediaCfg(), ev);
+        Setup(m, ev);
+        for (const auto *sms : {&a, &b})
+            for (const SDmrd &d : *sms)
+                Out(m, ev, RPT_A, d, 10.0);
+        CHECK(m.IsWaiting(A) && m.IsWaiting(B) && !m.IsWaiting(B + 1));
+        for (int i = 1; i <= 60; i++)
+            Tick(m, ev, 10.0 + 0.01 * i);
+        CHECK(!m.IsWaiting(A) && m.IsWaiting(B));
+        CHECK(ev.cut.empty());
+        if (again)
+            Reg(m, {IP_C, 51000}, 10.7);
+        else
+            m.Drop(RPT_A, "dropped");
+        CHECK_EQ(ev.removed.size(), size_t(1));
+        CHECK(ev.cut == (Cut{{B, "the repeater is gone"}}));
+        CHECK(!m.IsWaiting(B));
+    }
+    // without a session, and behind too many
+    CFake ev;
+    CHyteraMaster m(MediaCfg(), ev);
+    Out(m, ev, RPT_A, a[0], 10.0);
+    CHECK(ev.cut == (Cut{{A, "the repeater is not ready"}}));
+    ev.cut.clear();
+    Setup(m, ev);
+    for (size_t i = 0; i <= CHyteraPacer::MAX_DATA; i++)     // the first goes at once
+        Out(m, ev, RPT_A, a[1], 10.0);
+    CHECK(ev.cut.empty());
+    Out(m, ev, RPT_A, b[0], 10.0);
+    CHECK(ev.cut == (Cut{{B, "too many messages wait"}}));
+}
+
 TEST(new_stream_does_not_dump_active_voice_queue)
 {
     CFake ev;
@@ -1196,9 +1373,9 @@ TEST(new_stream_does_not_dump_active_voice_queue)
 
 TEST(rdac_rssi_poll_stamps_the_busy_slot)
 {
-    // the repeater of the capture, ID 235287 (RYSEN test_rdac_rssi_poll_matches_ipsc2_and_stamps_the_busy_slot):
+    // the repeater of the capture, ID 123461 (RYSEN test_rdac_rssi_poll_matches_ipsc2_and_stamps_the_busy_slot):
     // polling needs the finished RDAC exchange, so the identity runs it
-    const uint32_t captureId = 235287;
+    const uint32_t captureId = 123461;
     CFake ev;
     CHyteraMaster m(MediaCfg(captureId, false, true), ev);
     Reg(m, P2P_C);

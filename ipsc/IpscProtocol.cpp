@@ -198,6 +198,7 @@ void CIpscProtocol::Task(void)
 	const bool got = ReceiveDS(Buffer, Ip, wait) && Ip.GetFamily() == AF_INET;
 	{
 		std::lock_guard<std::mutex> lock(m_MasterMutex);
+		m_Master->SetCarriesData(IsPrivateOn());
 		if (got)
 			m_Master->Datagram(Buffer.data(), Buffer.size(), ToAddr(Ip), Now());
 		m_Master->Maintenance(Now());
@@ -211,10 +212,16 @@ void CIpscProtocol::Task(void)
 	HandleQueue();
 }
 
-void CIpscProtocol::SendDmrd(const SDmrd &d, CRepeaterClient &client)
+void CIpscProtocol::SendDmrd(const SDmrd &d)
 {
 	std::lock_guard<std::mutex> lock(m_MasterMutex);
-	m_Master->SendDmrd(client.GetRptrId(), d, Now());
+	m_Master->SendDmrd(d.rptr, d, Now());
+}
+
+bool CIpscProtocol::IsDataWaiting(uint32_t streamId) const
+{
+	std::lock_guard<std::mutex> lock(m_MasterMutex);
+	return m_Master->IsWaiting(streamId);
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////
@@ -269,16 +276,16 @@ void CIpscProtocol::Removed(uint32_t peerId, const char *why)
 	m_Clients.erase(peerId);
 }
 
-void CIpscProtocol::DmrdIn(const SIpscSession &s, const SDmrd &d)
+bool CIpscProtocol::DmrdIn(const SIpscSession &s, const SDmrd &d)
 {
 	// the session follows the repeater's source port (NAT) without a registration
 	auto it = m_Clients.find(s.peerId);
 	if (it == m_Clients.end())
-		return;	// refused
+		return false;	// refused
 	if (!(it->second == s.addr))
 		AddClient(s.peerId, s.addr);
 	// the name hides the base's
-	CRepeaterDmrProtocol::DmrdIn(d, ToIp(s.addr), s.peerId);
+	return CRepeaterDmrProtocol::DmrdIn(d, ToIp(s.addr), s.peerId);
 }
 
 void CIpscProtocol::Debug(const std::string &text)

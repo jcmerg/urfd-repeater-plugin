@@ -3,11 +3,9 @@
 // Ports of RYSEN tests/test_hytera_inbound.py (RYSEN 4af599c, GPLv3),
 // Copyright (C) 2026 Shane Daley, M0VUB <shane@freestar.network>
 //
-// Not ported: the four midstream_join_* tests (urfd has no late-join signal), and the SMS/data tests
-// pd685g_hsms_34_block_is_translated_not_dumped, private_sms_hello_maps_csbk_header_and_blocks,
-// second_sms_from_same_radios_gets_a_new_stream, private_sms_long_grows_data_blocks and
-// sms_round_trip_keeps_captured_slot_types (SMS and data are a non-goal). voice_without_header_is_dropped
-// becomes voice_without_header_opens_late_entry_stream; the group-only gate of encode_group is not ported.
+// Not ported: the four midstream_join_* tests (urfd has no late-join signal). The SMS tests are in
+// t_hytera_data.cpp. voice_without_header_is_dropped becomes voice_without_header_opens_late_entry_stream; the
+// group-only gate of encode_group is not ported.
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -94,7 +92,7 @@ TEST(hytera_captured_ts1_header_to_dmrd)
     CHECK(r.dmrd.has_value());
     CHECK(r.drop == CHyteraVoice::EDrop::NONE);
     // value from the capture TS1_FIXTURES['header'], RYSEN tests/test_hytera_inbound.py (4af599c)
-    CHECK_EQ(r.dmrd->src, 2348831u);
+    CHECK_EQ(r.dmrd->src, 1234567u);
     // value from the capture TS1_FIXTURES['header'], RYSEN tests/test_hytera_inbound.py (4af599c)
     CHECK_EQ(r.dmrd->dst, 235u);
     CHECK_EQ(r.dmrd->rptr, PEER_ID);
@@ -102,7 +100,7 @@ TEST(hytera_captured_ts1_header_to_dmrd)
     CHECK_EQ(r.dmrd->streamId, TEST_STREAM);
     // value from the capture TS1_FIXTURES['header'], RYSEN tests/test_hytera_inbound.py (4af599c)
     CHECK_EQ(ToBytes(r.dmrd->payload),
-             FromHex("030109b8051835286780b2c1446dff57d75df5de321004883e80942043c18c035b"));
+             FromHex("024b08ec02f829a07eb0fae1446dff57d75df5de3254145011a082e05941a882df"));
     CHECK_EQ(r.dmrd->ber, 0);
 }
 

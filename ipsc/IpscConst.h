@@ -16,6 +16,9 @@ RPT_NS_BEGIN
 // IPSC opcodes
 constexpr uint8_t GROUP_VOICE        = 0x80;
 constexpr uint8_t PRIVATE_VOICE      = 0x81;
+constexpr uint8_t GROUP_DATA         = 0x83;   // DMRlink ipsc_const.py
+constexpr uint8_t PRIVATE_DATA       = 0x84;
+constexpr uint8_t BURST_SYNC_LOST    = 0x13;   // burst type of the packet that ends a data call (dmrgo v2.0.8, ipsc)
 constexpr uint8_t MASTER_REG_REQ     = 0x90;
 constexpr uint8_t MASTER_REG_REPLY   = 0x91;
 constexpr uint8_t PEER_LIST_REQ      = 0x92;
@@ -36,6 +39,7 @@ constexpr std::array<uint8_t, 4> IPSC_VER = {0x04, 0x02, 0x04, 0x01};
 
 constexpr uint8_t TS_CALL_MSK = 0x20;
 constexpr uint8_t END_MSK     = 0x40;
+constexpr uint8_t PRIVACY_MSK = 0x80;   // the call is encrypted (dmrgo v2.0.8 v2/transport/ipsc/types.go, CallInfo)
 
 constexpr size_t GV_PEER_ID_OFF    = 1;
 constexpr size_t GV_CALL_SEQ_OFF   = 5;
@@ -77,6 +81,7 @@ constexpr int AUTH_DIGEST_LEN = 10;
 // default capability bytes of an IPSC master (DMRlink safe defaults)
 constexpr uint8_t DEFAULT_IPSC_MODE_BYTE = 0x6A;
 constexpr std::array<uint8_t, 4> DEFAULT_IPSC_FLAGS_BYTES = {0x00, 0x00, 0x00, 0x05};   // VOICE + MSTR_PEER
+constexpr uint8_t FLAG_DATA = 0x08;   // of the last one: data calls (DMRlink ipsc_mask.py DATA_CALL_MSK, dmrgo)
 
 // DMRD flags (byte 15), as hblink / ipsc2hbp
 constexpr uint8_t HBPF_TGID_TS2            = 0x80;

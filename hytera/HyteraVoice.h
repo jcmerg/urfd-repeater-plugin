@@ -24,6 +24,9 @@ constexpr unsigned INBOUND_SEQ_GAP = 50;
 std::optional<std::array<uint8_t, 33>> HyteraPayloadToDmrd(const uint8_t *p, size_t n);
 // the 33-byte DMRD burst -> Hytera's form with the quality byte at 32 (dmrd_payload_to_hytera), n == 33
 std::optional<std::array<uint8_t, 34>> DmrdPayloadToHytera(const uint8_t *p, size_t n, uint8_t quality = 0);
+// one 72-byte media packet to a repeater (_build_outbound)
+Bytes BuildHyteraMedia(uint32_t seq, uint8_t ts, uint8_t packetType, uint16_t slotType, uint32_t src, uint32_t dst,
+                       const std::array<uint8_t, 34> &payload, bool callStart, bool privateCall, uint8_t cc);
 // the quality byte of an uplink media packet (byte 58), 0 when the packet is shorter (hytera_uplink_rssi)
 uint8_t HyteraUplinkRssi(const uint8_t *p, size_t n);
 
@@ -49,7 +52,7 @@ public:
         UNKNOWN_CALL_TYPE,   // neither group nor private
         UNKNOWN_SLOT,        // unknown timeslot marker or slot type
         CONTROL,             // wakeup, Hytera sync
-        DATA,                // SMS / data slot types
+        DATA,                // SMS / data slot types: CHyteraData has the private ones
         DUPLICATE,           // the slot's last wire sequence again
         NO_STREAM,           // terminator without its stream
         NO_STREAM_ID,        // the stream factory gave 0
@@ -108,8 +111,6 @@ private:
     };
 
     std::optional<uint32_t> NewStreamId();
-    Bytes BuildOutbound(uint8_t ts, uint8_t packetType, uint16_t slotType, uint32_t src, uint32_t dst,
-                        const std::array<uint8_t, 34> &payload, bool callStart, bool privateCall, uint8_t cc) const;
     SEncoded Emit(uint8_t ts, uint8_t packetType, uint16_t slotType, uint32_t src, uint32_t dst,
                   const std::array<uint8_t, 34> &payload, bool callStart, bool privateCall, bool paced);
     void CloseOut(uint8_t ts);
