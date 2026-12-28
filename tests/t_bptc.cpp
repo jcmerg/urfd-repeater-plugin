@@ -25,8 +25,8 @@ TEST(bptc_rs129_vector)
 {
     // the LC and masked header parity in a Motorola VOICE_HEAD of tests/vectors/lateentry_ipsc_in.txt;
     // (rs129.py's own self test names da 4d 5a for its LC, a typo: its bptc.py names da d4 5a, as computed here)
-    const std::array<uint8_t, 9> lc = { 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x2f, 0x9b, 0xe5 };
-    const std::array<uint8_t, 3> par = { 0x0b, 0xbe, 0xbf };
+    const std::array<uint8_t, 9> lc = { 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x12, 0xd6, 0x89 };
+    const std::array<uint8_t, 3> par = { 0xff, 0x0e, 0x25 };
     CHECK_EQ(Rs129Parity(lc, 1), par);
     // the terminator mask differs by 0x96 ^ 0x99 = 0x0f in every byte
     const auto t = Rs129Parity(lc, 2);
@@ -58,7 +58,7 @@ TEST(emblc_roundtrip)
     const std::array<uint8_t, 9> lc = { 0x00, 0x00, 0x00, 0x00, 0x23, 0x29, 0x12, 0xD6, 0x87 };
     const auto f = EmbeddedLcFragments(lc);
     CHECK_EQ(EmbeddedLcDecode(f), lc);
-    const std::array<uint8_t, 9> lc2 = { 0x00, 0x10, 0x20, 0x00, 0x0c, 0x30, 0x2f, 0x9b, 0xe5 };
+    const std::array<uint8_t, 9> lc2 = { 0x00, 0x10, 0x20, 0x00, 0x0c, 0x30, 0x12, 0xd6, 0x89 };
     CHECK_EQ(EmbeddedLcDecode(EmbeddedLcFragments(lc2)), lc2);
 }
 

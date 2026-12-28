@@ -17,6 +17,8 @@ What it adds (fake_ipsc_peer.py sends zeroed bursts and only prints what it rece
 - a talker alias in the embedded LC of every other superframe (as MMDVMHost sends it), and
   further LCs given there in turn with it (a GPS Info LC);
 - private calls (PRIVATE_VOICE);
+- private data (PRIVATE_DATA), both ways, with the layout that the captures of an XPR 8400 have in
+  ipsc2mmdvm ccc0c69 internal/ipsc/rig_capture_test.go (MIT, Copyright (c) 2025-2026 Jacob McSwain);
 - a receive thread that collects the calls the master sends (Call: source, destination, slot,
   header, terminator, AMBE frames, arrival times, the talker alias of the embedded LC);
 - keep-alives every 5 s from a thread, which a test can stop (a repeater that goes silent);
@@ -37,12 +39,15 @@ import time
 from dataclasses import dataclass, field
 
 from clients import ambe49
-from clients.dmr import (EmbeddedCollector, FLCO_GROUP, FLCO_PRIVATE, FLCO_TA_HEADER, embedded_encode,
-                         from_bits, full_lc, parse_lc, talker_alias_lcs, talker_alias_text, to_bits, voice_lc)
+from clients.dmr import (DT_RATE_34, EmbeddedCollector, FLCO_GROUP, FLCO_PRIVATE, FLCO_TA_HEADER, bptc_encode, embedded_encode,
+                         from_bits, full_lc, parse_data_burst, parse_lc, slot_burst, talker_alias_lcs, talker_alias_text,
+                         to_bits, trellis_encode, voice_lc)
+from clients.dmr_text import trellis_decode
 
 # opcodes (ipsc/const.py of ipsc2hbp)
 GROUP_VOICE = 0x80
 PRIVATE_VOICE = 0x81
+PRIVATE_DATA = 0x84
 MASTER_REG_REQ = 0x90
 MASTER_REG_REPLY = 0x91
 PEER_LIST_REQ = 0x92
@@ -54,6 +59,7 @@ DE_REG_REPLY = 0x9B
 
 VOICE_HEAD = 0x01
 VOICE_TERM = 0x02
+DATA_END = 0x13               # the packet that ends a data call without its last block
 SLOT1_VOICE = 0x0A
 SLOT2_VOICE = 0x8A
 
@@ -170,6 +176,7 @@ class IpscPeer:
         self.pos = {}                      # ts -> superframe position of the next burst
         self.last_rx = 0.0
         self.raw = []                      # (time, burst type, call seq, RTP seq, RTP timestamp, length) of voice
+        self.data = []                     # (time, packet) of private data
         self.bad_digest = 0
         self.unknown = []
         self.master_id = None
@@ -333,7 +340,56 @@ class IpscPeer:
             sent += 1
         return {"packets": sent, "bursts": bursts, "frames": len(ambe_frames)}
 
+    def send_data(self, src, dst, ts, bursts):
+        """A private message [(data type, 33 byte burst)], a packet every 60 ms."""
+        self.call_seq = (self.call_seq % 255) + 1
+        control = random.getrandbits(32).to_bytes(4, "big")
+        rtp_ts = random.randint(0, 0x7FFFFFFF)
+        nxt = time.monotonic()
+        for i, (dt, burst) in enumerate(bursts):
+            bits = to_bits(burst)
+            if dt == DT_RATE_34:
+                block = trellis_decode(bits[:98] + bits[166:])
+                block = block[2:] + block[:2]
+            else:
+                block = parse_data_burst(burst)[0]
+            last = i == len(bursts) - 1
+            pt = 0x5E | (0x80 if i == 0 else 0) if last else 0xDD if i == 0 else 0x5D
+            head = bytearray(self._header(PRIVATE_DATA, src, dst, ts, END_MSK if last else 0, pt, rtp_ts, True))
+            head[13:17] = control
+            rtp_ts = (rtp_ts + 480) & 0xFFFFFFFF
+            body = (bytes([dt, 0xC0 if ts == 2 else 0x40]) + struct.pack(">H", (len(block) + 8) // 2) + b"\x80\x0a"
+                    + struct.pack(">H", 8 * len(block)) + block + bytes([0x00, self.cc << 4 | dt, 0x76, 0x46]))
+            time.sleep(max(0, nxt - time.monotonic()))
+            nxt += SLOT_INTERVAL
+            self.send(bytes(head) + body)
+
     # ------------------------------------------------------------ receive
+    def data_packets(self, ts):
+        """The private data the master sent on this slot, as MMDVMClient.data_packets has it: the
+        packet's block as a burst on colour code 1."""
+        out, first = [], {}
+        with self.lock:
+            data = list(self.data)
+        for t, p in data:
+            if (2 if p[17] & TS_CALL_MSK else 1) != ts or p[30] == DATA_END:
+                continue
+            dt, size = p[30], 18 if p[30] == DT_RATE_34 else 12
+            control, rtp = p[13:17].hex(), int.from_bytes(p[20:22], "big")
+            new = control not in first
+            first.setdefault(control, rtp)
+            assert p[12] == 1 and p[18] == 0x80 and p[19] in ((0xDD, 0xDE) if new else (0x5D, 0x5E)), p.hex()
+            assert (p[17] & END_MSK != 0) == (p[19] & 0x7F == 0x5E), p.hex()
+            assert p[31:38] == (bytes([0xC0 if ts == 2 else 0x40]) + struct.pack(">H", (size + 8) // 2) + b"\x80\x0a"
+                                + struct.pack(">H", 8 * size)) and len(p) == 42 + size, p.hex()
+            assert p[38 + size + 1] == self.cc << 4 | dt, p.hex()
+            block = p[38:38 + size]
+            info = trellis_encode(block[16:] + block[:16]) if dt == DT_RATE_34 else bptc_encode(block)
+            out.append({"dt": dt, "burst": slot_burst(info, dt), "seq": (rtp - first[control]) & 0xFFFF,
+                        "src": int.from_bytes(p[6:9], "big"), "dst": int.from_bytes(p[9:12], "big"), "private": True,
+                        "sid": control, "t": t})
+        return out
+
     def calls_received(self, timeout=10.0, quiet=1.5):
         """The calls received since the last call of this, once nothing arrived for `quiet`
         seconds after the last of them ended (or `timeout` passed); clears the list."""
@@ -360,6 +416,7 @@ class IpscPeer:
         with self.lock:
             self.calls = []
             self.cur = {}
+            self.data = []
 
     def _rx_loop(self):
         while self.running:
@@ -379,6 +436,9 @@ class IpscPeer:
             try:
                 if op in (GROUP_VOICE, PRIVATE_VOICE):
                     self._voice(p, op == PRIVATE_VOICE)
+                elif op == PRIVATE_DATA and len(p) >= 31:
+                    with self.lock:
+                        self.data.append((time.monotonic(), p))
                 elif op in (MASTER_REG_REPLY, PEER_LIST_REPLY, MASTER_ALIVE_REPLY, DE_REG_REPLY):
                     with self.cond:
                         if op == MASTER_ALIVE_REPLY:

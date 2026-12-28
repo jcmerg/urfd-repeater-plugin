@@ -671,7 +671,36 @@ def test_private_repeater_gone(speech):
 @pytest.mark.needs_ambe
 def test_private_off(speech):
     with peers(PEER_A) as (p,), hotspot(HOTSPOT, "A") as a:
-        private.switched_off(HOST, p, reload_urfd, a, speech[1])
+        private.switched_off(HOST, p, reload_urfd, a, speech[1], "IPSC: 0x84 from ")
+
+
+def test_private_messages():
+    with peers(PEER_A) as (p,), hotspot(HOTSPOT, "A") as a, hotspot(HOTSPOT2, "A") as b:
+        assert p.reg_reply[9] == 0x0D      # the master offers data
+        private.heard(p, (private.X, 1))
+        private.messages(HOST, p, "IPSC", a, b)
+
+
+def test_private_messages_both_slots():
+    with peers(PEER_A) as (p,), hotspot(HOTSPOT, "A") as a, hotspot(HOTSPOT2, "A") as b:
+        private.messages_both_slots(HOST, p, "IPSC", a, b)
+
+
+@pytest.mark.needs_ambe
+def test_private_message_then_call(speech):
+    with peers(PEER_A) as (p,), hotspot(HOTSPOT, "A") as a:
+        private.message_then_call(HOST, p, "IPSC", a, speech[1])
+
+
+@pytest.mark.needs_ambe
+def test_private_message_waits(speech):
+    with peers(PEER_A) as (p,), hotspot(HOTSPOT, "A") as a:
+        private.message_waits(HOST, p, "IPSC", a, speech[1], p.deregister)
+
+
+def test_private_messages_m17():
+    with peers(PEER_A) as (p,):
+        private.texts_with_m17(HOST, p, "IPSC")
 
 
 # ---------------------------------------------------------------- colour code

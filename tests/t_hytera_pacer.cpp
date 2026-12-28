@@ -157,6 +157,79 @@ TEST(pacer_does_not_trim_sms_data_bursts)
     CHECK(r.Tags() == (std::vector<int>{1, 2, 3, 4, 5, 6}));
 }
 
+// deviation from hytera_voice.py: voice behind a message does not push its bursts out (RYSEN trims the front)
+TEST(pacer_trims_only_voice)
+{
+    SRun r(0.060, 3, 2);
+    CHECK(r.pacer.Enqueue(1, Media(0x4444, 1), r.now));
+    for (uint8_t tag = 2; tag <= 4; tag++)
+        CHECK(r.pacer.Enqueue(1, Voice(tag), r.now));
+    r.Advance(0.180);
+    for (int i = 0; i < 4; i++)
+        r.Advance(0.060);
+    CHECK(r.Tags() == (std::vector<int>{1, 3, 4}));
+}
+
+// deviation from hytera_voice.py: nor does voice push out its own header, or the end of a call before it
+TEST(pacer_keeps_headers_and_terminators)
+{
+    SRun r(0.060, 3, 2);
+    CHECK(r.pacer.Enqueue(1, Media(0x4444, 1), r.now, 7));
+    CHECK(r.pacer.Enqueue(1, Media(0x2222, 2), r.now));
+    CHECK(r.pacer.Enqueue(1, Media(0x1111, 3), r.now));
+    CHECK(r.pacer.Enqueue(1, Media(0x1111, 4), r.now));   // over the limit, and nothing that may go
+    CHECK_EQ(r.pacer.Queued(1), size_t(4));
+    for (uint8_t tag = 5; tag <= 7; tag++)
+        CHECK(r.pacer.Enqueue(1, Voice(tag), r.now));
+    for (int i = 0; i < 20; i++)
+        r.Advance(0.060);
+    CHECK(r.Tags() == (std::vector<int>{1, 2, 3, 4}));
+
+    // a stream without its header begins with a sync packet
+    SRun late(0.060, 3, 2);
+    CHECK(late.pacer.Enqueue(1, Media(0x4444, 1), late.now, 7));
+    CHECK(late.pacer.Enqueue(1, Media(0xEEEE, 2), late.now));
+    for (uint8_t tag = 3; tag <= 5; tag++)
+        CHECK(late.pacer.Enqueue(1, Voice(tag), late.now));
+    for (int i = 0; i < 20; i++)
+        late.Advance(0.060);
+    CHECK(late.Tags() == (std::vector<int>{1, 2, 5}));
+}
+
+TEST(pacer_knows_the_messages_that_wait)
+{
+    SRun r;
+    CHECK(r.pacer.Enqueue(1, Media(0x4444, 1), r.now, 7));
+    CHECK(r.pacer.Enqueue(1, Media(0x5555, 2), r.now, 7));
+    CHECK(r.pacer.Enqueue(1, Media(0x4444, 3), r.now, 8));
+    CHECK(r.pacer.Enqueue(1, Voice(4), r.now));
+    CHECK(r.pacer.Enqueue(2, Media(0x4444, 5), r.now, 9));
+    CHECK(r.pacer.Waits(7) && r.pacer.Waits(8) && r.pacer.Waits(9) && !r.pacer.Waits(10));
+    r.Advance(0.180);
+    CHECK(r.pacer.Waits(7) && !r.pacer.Waits(9));
+    r.Advance(0.060);
+    CHECK(!r.pacer.Waits(7) && r.pacer.Waits(8));
+    // what a slot loses when it starts afresh
+    CHECK(r.pacer.ResetSlot(2).empty());
+    CHECK(r.pacer.ResetSlot(1) == (std::vector<uint32_t>{8}));
+    CHECK(!r.pacer.Waits(8));
+    r.pacer.Enqueue(1, Media(0x4444, 1), r.now, 11);
+    r.pacer.Enqueue(1, Media(0x5555, 1), r.now, 11);
+    r.pacer.Enqueue(2, Media(0x4444, 1), r.now, 12);
+    CHECK(r.pacer.Reset() == (std::vector<uint32_t>{11, 12}));
+}
+
+TEST(pacer_refuses_data_over_its_limit)
+{
+    SRun r;
+    for (size_t i = 0; i < CHyteraPacer::MAX_DATA; i++)
+        CHECK(r.pacer.Enqueue(1, Media(0x5555, 0), r.now, 7));
+    CHECK(!r.pacer.Enqueue(1, Media(0x5555, 0), r.now, 8));
+    CHECK_EQ(r.pacer.Queued(1), CHyteraPacer::MAX_DATA);
+    CHECK(r.pacer.Enqueue(1, Voice(1), r.now));      // voice has its own
+    CHECK(r.pacer.Enqueue(2, Media(0x5555, 0), r.now, 8));
+}
+
 TEST(pacer_terminator_restores_startup_buffer)
 {
     SRun r;

@@ -18,6 +18,7 @@
 #include "core/Dmrd.h"
 #include "core/Ns.h"
 #include "ipsc/IpscAuth.h"
+#include "ipsc/IpscData.h"
 #include "ipsc/IpscPeerMeta.h"
 #include "ipsc/IpscVoice.h"
 
@@ -49,6 +50,7 @@ struct SIpscSession : SColourCodeState
     SIpscPeerStatus status;
     Clock lastKa = 0, since = 0;
     std::unique_ptr<CIpscVoice> voice;
+    std::unique_ptr<CIpscData> data;
 };
 
 class CIpscMasterEvents
@@ -58,8 +60,11 @@ public:
     virtual void Send(const SAddr &to, const Bytes &signedPacket) = 0;
     virtual void Registered(const SIpscSession &s, bool isNew) = 0;
     virtual void Removed(uint32_t peerId, const char *why) = 0;   // "deregistered", "timeout", "not allowed", "reconfigured"
-    virtual void DmrdIn(const SIpscSession &s, const SDmrd &d) = 0;
-    virtual void Debug(const std::string &) {}   // dropped packets (XCMP/XNL, data, unknown opcodes)
+    // false: a data burst that urfd does not carry
+    virtual bool DmrdIn(const SIpscSession &s, const SDmrd &d) = 0;
+    // a message, by its stream ID in SendDmrd, that does not go out as a whole. why: a string literal
+    virtual void MessageCut(uint32_t streamId, const char *why) = 0;
+    virtual void Debug(const std::string &) {}   // dropped packets (XCMP/XNL, data that is not carried, unknown opcodes)
     virtual void Info(const std::string &) {}    // always logged: a learned colour code
 };
 
@@ -71,8 +76,11 @@ public:
     void Datagram(const uint8_t *p, size_t n, const SAddr &from, Clock now);   // ipsc_datagramReceived
     void Maintenance(Clock now);                  // ipsc_maintenance_loop and every session's voice Poll
     void SendDmrd(uint32_t peerId, const SDmrd &d, Clock now);                 // urfd -> one repeater
+    bool IsWaiting(uint32_t streamId) const;      // bursts of this message still wait to be sent
     Clock NextDeadline() const;                   // +inf when idle
     std::vector<const SIpscSession *> Sessions() const;
+    // private data is carried: the master says so to its repeaters
+    void SetCarriesData(bool on) { m_CarriesData = on; }
     void Reconfigure(const SIpscMasterConfig &cfg);   // drops sessions that are no longer allowed
     // ends a session (Removed with why); the repeater registers again on its own. False if there is none
     bool Drop(uint32_t peerId, const char *why);
@@ -83,6 +91,8 @@ private:
     void OnPeerListReq(const uint8_t *p, size_t n, const SAddr &from);
     void OnDeRegReq(const uint8_t *p, size_t n, const SAddr &from);
     void OnVoice(const uint8_t *p, size_t n, const SAddr &from, bool privateCall);
+    void OnData(const uint8_t *p, size_t n, const SAddr &from);
+    void PutTsFlags(Bytes &b) const;
     void SendPacket(const SAddr &to, const Bytes &packet);
     void SendPeerList(const SIpscSession &s, const SAddr &to);
     bool Allowed(uint32_t id, uint32_t ip) const;
@@ -92,6 +102,7 @@ private:
 
     SIpscMasterConfig m_Cfg;
     CIpscMasterEvents &m_Ev;
+    bool m_CarriesData = false;
     std::unique_ptr<CIpscAuth> m_Auth;
     std::map<uint32_t, std::unique_ptr<SIpscSession>> m_Sessions;
 };

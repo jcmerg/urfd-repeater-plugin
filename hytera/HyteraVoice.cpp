@@ -3,8 +3,8 @@
 // Port of RYSEN hytera_voice.py (RYSEN 4af599c, GPLv3),
 // Copyright (C) 2026 Shane Daley, M0VUB <shane@freestar.network>
 //
-// deviation from hytera_voice.py: SMS and data are not translated in either direction (a non-goal); inbound
-// data slot types are dropped, outbound data DMRDs give nothing. The pacer (HyteraOutboundPacer) lives elsewhere.
+// deviation from hytera_voice.py: SMS and data are translated elsewhere (hytera/HyteraData.h), as the pacer
+// (HyteraOutboundPacer) is.
 #include "hytera/HyteraVoice.h"
 
 #include <algorithm>
@@ -226,8 +226,8 @@ CHyteraVoice::STranslated CHyteraVoice::Translate(const uint8_t *p, size_t n)
     const uint16_t slotType = *MediaSlotType(p, n);
     if (slotType == SLOT_WAKEUP || slotType == SLOT_HYTERA_SYNC)
         return drop(EDrop::CONTROL);
-    // deviation from hytera_voice.py: data slot types are dropped (SMS and data are a non-goal); RYSEN translates
-    // them. Checked before the wire sequence, so data leaves the slot's voice state untouched.
+    // deviation from hytera_voice.py: data is not translated here but in CHyteraData. Checked before the wire
+    // sequence, so data leaves the slot's voice state untouched.
     if (IsDataSlot(slotType))
         return drop(EDrop::DATA);
     const auto voiceDtype = VoiceSlotDtype(slotType);
@@ -321,9 +321,8 @@ CHyteraVoice::STranslated CHyteraVoice::Translate(const uint8_t *p, size_t n)
     return r;
 }
 
-Bytes CHyteraVoice::BuildOutbound(uint8_t ts, uint8_t packetType, uint16_t slotType, uint32_t src, uint32_t dst,
-                                  const std::array<uint8_t, 34> &payload, bool callStart, bool privateCall,
-                                  uint8_t colourCode) const
+Bytes BuildHyteraMedia(uint32_t seq, uint8_t ts, uint8_t packetType, uint16_t slotType, uint32_t src, uint32_t dst,
+                       const std::array<uint8_t, 34> &payload, bool callStart, bool privateCall, uint8_t colourCode)
 {
     Bytes b(MEDIA_MIN_LEN, 0);
     const std::array<uint8_t, 4> &prefix =
@@ -331,7 +330,7 @@ Bytes CHyteraVoice::BuildOutbound(uint8_t ts, uint8_t packetType, uint16_t slotT
     std::copy(prefix.begin(), prefix.end(), b.begin());
     static_assert(PREFIX_LEN == MEDIA_SEQUENCE_OFFSET, "the envelope prefix ends at the sequence");
     for (size_t i = 0; i < OUT_SEQ_LEN; i++)
-        b[MEDIA_SEQUENCE_OFFSET + i] = uint8_t(m_Out[ts].seq >> (8 * i));
+        b[MEDIA_SEQUENCE_OFFSET + i] = uint8_t(seq >> (8 * i));
     // IPSC2 master-to-repeater traffic uses packet types 01/02/03 on both slots
     b[MEDIA_PACKET_TYPE_OFFSET] = packetType;
     const uint8_t routing[] = {0x00, 0x05, 0x01, ts, 0x00, 0x00, 0x00};   // 9..16
@@ -363,8 +362,8 @@ CHyteraVoice::SEncoded CHyteraVoice::Emit(uint8_t ts, uint8_t packetType, uint16
                                           const std::array<uint8_t, 34> &payload, bool callStart, bool privateCall,
                                           bool paced)
 {
-    SEncoded e{ts, BuildOutbound(ts, packetType, slotType, src, dst, payload, callStart, privateCall, m_Out[ts].cc),
-               paced};
+    SEncoded e{ts, BuildHyteraMedia(m_Out[ts].seq, ts, packetType, slotType, src, dst, payload, callStart, privateCall,
+                                    m_Out[ts].cc), paced};
     m_Out[ts].seq++;
     m_Out[ts].lastSrc = src;
     m_Out[ts].lastDst = dst;
@@ -453,7 +452,7 @@ std::optional<CHyteraVoice::SEncoded> CHyteraVoice::Encode(const SDmrd &d, uint8
         return e;
     }
 
-    // deviation from hytera_voice.py: data DMRDs (CSBK, data header, data blocks) are not encoded; urfd sends none
+    // data DMRDs (CSBK, data header, data blocks): CHyteraData
     return std::nullopt;
 }
 

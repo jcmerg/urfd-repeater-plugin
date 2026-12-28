@@ -15,7 +15,7 @@ using namespace RPT_NS;
 namespace {
 
 // value from the capture RDAC_CAPTURE_RSSI_* (tests/hytera_rdac_fixture.h), RYSEN tests/test_hytera_inbound.py (4af599c)
-constexpr uint32_t CAPTURE_ID = 235287;
+constexpr uint32_t CAPTURE_ID = 123461;
 constexpr uint32_t TEST_ID = 123456;
 constexpr const char *TEST_CALL = "N0CALL";
 

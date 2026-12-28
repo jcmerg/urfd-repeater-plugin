@@ -267,6 +267,12 @@ void CHyteraProtocol::SendDmrd(const SDmrd &d)
 	m_Master->SendDmrd(d.rptr, d, SteadyNow());
 }
 
+bool CHyteraProtocol::IsDataWaiting(uint32_t streamId) const
+{
+	std::lock_guard<std::mutex> lock(m_MasterMutex);
+	return m_Master->IsWaiting(streamId);
+}
+
 ////////////////////////////////////////////////////////////////////////////////////////
 // the master's events, in the task thread with m_MasterMutex held
 
@@ -325,14 +331,14 @@ void CHyteraProtocol::Removed(uint32_t peerId, const char *why)
 	m_Callsigns.erase(peerId);
 }
 
-void CHyteraProtocol::DmrdIn(const SHyteraSession &s, const SDmrd &d)
+bool CHyteraProtocol::DmrdIn(const SHyteraSession &s, const SDmrd &d)
 {
 	// a frame counts at the client's address, whichever port it came from (DMR socket or HMTP on P2P)
 	const auto it = m_Clients.find(s.peerId);
 	if (it == m_Clients.end())
-		return;	// refused
+		return false;	// refused
 	// the name hides the base's
-	CRepeaterDmrProtocol::DmrdIn(d, ToIp(it->second), s.peerId);
+	return CRepeaterDmrProtocol::DmrdIn(d, ToIp(it->second), s.peerId);
 }
 
 void CHyteraProtocol::Debug(const std::string &text)

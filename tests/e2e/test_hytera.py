@@ -33,7 +33,8 @@ import private_watch as private
 from base import Admin, env_host, last_heard_list
 from clients.dmr import MMDVMClient, encode_pcm, gps_info_lc, load_dmrid, parse_data_burst
 from clients.dstar import DExtraClient
-from hytera_repeater import (REGISTRATION_REPLY, RDAC_ID_RESPONSE_PREFIX, RDAC_STEP0_RESPONSE, RDAC_STEP1_RESPONSE,
+from hytera_repeater import (CALL_GROUP, MEDIA_CALL_TYPE_OFFSET, REGISTRATION_REPLY,
+                             RDAC_ID_RESPONSE_PREFIX, RDAC_STEP0_RESPONSE, RDAC_STEP1_RESPONSE,
                              HyteraRepeater, load_hex, payload_to_burst, rdac_channel, rdac_identity)
 from ipsc_peer import IpscPeer
 
@@ -642,11 +643,12 @@ def test_parrot():
 
 
 def test_data_dropped():
-    """A captured private SMS (RYSEN's sms_private_hello_ts1.hex: CSBK preamble, data header,
-    1/2 rate blocks) opens no stream: last heard stays as it was, a hotspot on TG 9001 hears
-    nothing, and urfd-a's log has the master's "data dropped" lines (Debug)."""
+    """A captured SMS (RYSEN's sms_private_hello_ts1.hex: CSBK preamble, data header, 1/2 rate
+    blocks), here to a group, opens no stream: last heard stays as it was, a hotspot on TG 9001
+    hears nothing, and urfd-a's log has the master's "data dropped" lines (Debug)."""
     r = rpt()
-    sms = load_hex("sms_private_hello_ts1.hex")
+    sms = [bytes(p[:MEDIA_CALL_TYPE_OFFSET]) + bytes([CALL_GROUP]) + bytes(p[MEDIA_CALL_TYPE_OFFSET + 1:])
+           for p in load_hex("sms_private_hello_ts1.hex")]
     time.sleep(HOLD)
     before = last_heard_list(HOST)[:1]
     log0 = len(urfd_log().splitlines())
@@ -924,8 +926,9 @@ def test_private_repeater_gone(speech):
 
 @pytest.mark.needs_ambe
 def test_private_to_ipsc_repeater(speech):
-    """X at the Hytera repeater and Y at a Motorola one call each other"""
-    frames, x, y = speech[1], private.X, private.Y
+    """X at the Hytera repeater and a radio at a Motorola one call each other. Not Y: with a conversation of the
+    tests before this, urfd keeps to the place it had"""
+    frames, x, y = speech[1], private.X, HOTSPOT2
     p = rpt()
     m = IpscPeer(HOST, 56002, 123457, "0123456789ABCDEF")
     try:
@@ -951,7 +954,55 @@ def test_private_to_ipsc_repeater(speech):
 def test_private_off(speech):
     p = rpt()
     with hotspot(HOTSPOT, "A") as a:
-        private.switched_off(HOST, p, reload_urfd, a, speech[1])
+        private.switched_off(HOST, p, reload_urfd, a, speech[1], "data dropped: slot 0x")
+
+
+def test_private_messages():
+    p = rpt()
+    with hotspot(HOTSPOT, "A") as a, hotspot(HOTSPOT2, "A") as b:
+        private.heard(p, (private.X, 1))
+        private.messages(HOST, p, "Hytera", a, b)
+
+
+def test_private_messages_both_slots():
+    p = rpt()
+    with hotspot(HOTSPOT, "A") as a, hotspot(HOTSPOT2, "A") as b:
+        private.messages_both_slots(HOST, p, "Hytera", a, b)
+
+
+@pytest.mark.needs_ambe
+def test_private_message_then_call(speech):
+    p = rpt()
+    with hotspot(HOTSPOT, "A") as a:
+        private.message_then_call(HOST, p, "Hytera", a, speech[1])
+
+
+def test_private_messages_m17():
+    private.texts_with_m17(HOST, rpt(), "Hytera")
+
+
+def test_private_message_to_ipsc_repeater():
+    """X at the Hytera repeater and a radio at a Motorola one write to each other, every preamble goes along"""
+    x, y = private.X, HOTSPOT2
+    p = rpt()
+    m = IpscPeer(HOST, 56002, 123457, "0123456789ABCDEF")
+    try:
+        assert m.register()
+        time.sleep(0.5)
+        private.heard(p, (x, 1))
+        private.heard(m, (y, 2))
+        there, back = private.message(x, y, 5, "3/4"), private.message(y, x)
+        with private.Watch(HOST) as w:
+            p.send_data(x, y, 1, there)
+            time.sleep(HOLD)
+            private.assert_message(m.data_packets(2), x, y, there, paced=True)
+            m.send_data(y, x, 2, back)
+            time.sleep(HOLD)
+            private.assert_message(p.data_packets(1), y, x, back, paced=True)
+            w.messages((x, y, "Hytera", "IPSC", ", 5 blocks, delivered"), (y, x, "IPSC", "Hytera", ", 4 blocks, delivered"))
+    finally:
+        m.deregister()
+        m.close()
 
 
 @pytest.mark.needs_ambe
@@ -960,7 +1011,7 @@ def test_hmtp_repeater():
     it (123457 at the runner's IP). It is listed in HMTP mode under the callsign of the ID
     database or its fallback; its call on TG 9001 (HMTP on the P2P port) reaches a hotspot on TG
     9001 and a DExtra listener on module A; that call made 9001 its dynamic TG, and a hotspot
-    call on 9001 reaches it as 76 byte HMTP packets on its P2P socket."""
+    call on 9001 reaches it as 76 byte HMTP packets on its P2P socket. Private messages go both ways too."""
     global _rpt
     if _rpt is not None:
         _rpt.close()
@@ -985,6 +1036,10 @@ def test_hmtp_repeater():
             r.clear()
             hs.send_pcm(pcm)
             calls = r.calls_received(timeout=10, quiet=1.5)
+            # private messages take the same way
+            time.sleep(HOLD)
+            with hotspot(HOTSPOT2, "A") as other:
+                private.messages(HOST, r, "Hytera", hs, other)
         s, ds = longest(cap), longest(dcap)
         q = audio.quality(pcm, cap.pcm(), label="hmtp_to_hotspot")
         dq = audio.quality(pcm, dcap.pcm(), label="hmtp_to_dstar")

@@ -70,8 +70,9 @@ public:
 	// urfd routes the plugin like its DMR protocols: DMR or transcoded streams only
 	ECodecType GetCodec(void) const override { return ECodecType::dmr; }
 
-	// vendor -> urfd: a DMRD frame from repeater rptrId at ip
-	void DmrdIn(const SDmrd &, const CIp &ip, uint32_t rptrId);
+	// vendor -> urfd: a DMRD frame from repeater rptrId at ip. false: a data burst that is no
+	// private message urfd takes
+	bool DmrdIn(const SDmrd &, const CIp &ip, uint32_t rptrId);
 	// a repeater's own ID is no station, nobody answers there; its radios are known
 	// from what they sent (Heard)
 	std::shared_ptr<CClient> FindStation(const SStationId &, uint8_t &) override { return nullptr; }
@@ -98,6 +99,10 @@ protected:
 	// urfd -> vendor: one DMRD frame for the repeater d.rptr, none if it is gone. From
 	// HandleQueue and TaskDmr, never from inside one of the vendor's calls
 	virtual void SendDmrd(const SDmrd &d) = 0;
+	// whether bursts of the message with this SDmrd::streamId that SendDmrd got still wait there
+	virtual bool IsDataWaiting(uint32_t streamId) const = 0;
+	// the vendor layer drops bursts of that message. why: a string literal, for its log line
+	void CutPrivateMessage(uint32_t streamId, const char *why);
 	void HandleQueue(void) override;	// ported HandleQueue: encodes, then SendDmrd per client
 	void CheckDynamicTimeouts(void);
 	// what DMRMMDVMProtocol's Task does after the receive, apart from the queue:
@@ -111,6 +116,9 @@ protected:
 	std::string LogName(void) const override { return m_Name; }
 	std::shared_ptr<CClient> ClientAt(const CIp &) const override;
 	bool IsCommand(uint32_t dst) const override;
+	// a repeater does not multiply preambles, as MMDVMHost does: as many as came in
+	bool TakesAllPreambles(void) const override { return true; }
+	bool IsMessageWaiting(uint32_t wireId) const override;
 	// what SendPrivate left goes out
 	void FlushPrivate(void);
 

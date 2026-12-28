@@ -23,6 +23,7 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
+#include <arpa/inet.h>
 #include <string.h>
 #include <algorithm>
 #include <cctype>
@@ -37,6 +38,7 @@
 #include "Utils.h"
 
 #include "core/RepeaterCallsign.h"
+#include "core/DataBurst.h"
 #include "core/RepeaterDmr.h"
 
 RPT_NS_BEGIN
@@ -127,7 +129,7 @@ void CRepeaterDmrProtocol::TaskDmr(void)
 // the vendor layer
 
 // DMRMMDVMProtocol's Task, its DMRD branches
-void CRepeaterDmrProtocol::DmrdIn(const SDmrd &d, const CIp &Ip, uint32_t rptrId)
+bool CRepeaterDmrProtocol::DmrdIn(const SDmrd &d, const CIp &Ip, uint32_t rptrId)
 {
 	// deviation from DMRMMDVMProtocol.cpp: a frame of a repeater that is not
 	// (or no longer) a client at this address is dropped here; MMDVM checks the
@@ -139,7 +141,7 @@ void CRepeaterDmrProtocol::DmrdIn(const SDmrd &d, const CIp &Ip, uint32_t rptrId
 		g_Reflector.ReleaseClients();
 	}
 	if ( !known )
-		return;
+		return false;
 
 	std::unique_ptr<CDvHeaderPacket>  Header;
 	std::unique_ptr<CDvFramePacket>   LastFrame;
@@ -155,6 +157,10 @@ void CRepeaterDmrProtocol::DmrdIn(const SDmrd &d, const CIp &Ip, uint32_t rptrId
 	if ( OnPrivatePacketIn(Buffer, Ip) )
 	{
 		// done
+	}
+	else if ( IsDataDmrd(d) )
+	{
+		return false;
 	}
 	else if ( IsValidDvFramePacket(Ip, d, Header, Frames) )
 	{
@@ -179,6 +185,7 @@ void CRepeaterDmrProtocol::DmrdIn(const SDmrd &d, const CIp &Ip, uint32_t rptrId
 		if ( ! DropPendingCall(LastFrame->GetStreamId(), Ip, "ended") )
 			OnDvFramePacketIn(LastFrame, &Ip);
 	}
+	return true;
 }
 
 std::shared_ptr<CRepeaterClient> CRepeaterDmrProtocol::FindRepeater(CClients *clients, uint32_t rptrId) const
@@ -548,6 +555,14 @@ void CRepeaterDmrProtocol::SendPrivate(CBuffer &dmrd, CClient &client)
 	SDmrd d;
 	if ( !ParseDmrd(dmrd.data(), dmrd.size(), d) )
 		return;
+	const bool data = d.frameType == DMRMMDVM_FRAMETYPE_DATASYNC && d.dtypeVseq != DMR_DT_VOICE_LC_HEADER && d.dtypeVseq != DMR_DT_TERMINATOR_WITH_LC;
+	if ( data && !IsDataDmrd(d) )
+	{
+		// rate 1: no packet of it is known for Hytera, on IPSC it needs the raw block (0x1F),
+		// which this plugin does not carry
+		CutPrivateMessage(d.streamId, "a data rate that the repeater does not take");
+		return;
+	}
 	d.rptr = static_cast<CRepeaterClient &>(client).GetRptrId();
 	// without a talker alias every superframe has the voice LC: the vendor layers put it
 	// where bursts B to E have none (bits 116 to 147)
@@ -558,6 +573,17 @@ void CRepeaterDmrProtocol::SendPrivate(CBuffer &dmrd, CClient &client)
 		d.payload[18] &= 0x0F;
 	}
 	m_PrivateOut.push_back(d);
+}
+
+// a stream ID is in the DMRD as urfd has it in memory, SDmrd has it in network order
+void CRepeaterDmrProtocol::CutPrivateMessage(uint32_t streamId, const char *why)
+{
+	CutPrivateCall(htonl(streamId), why);
+}
+
+bool CRepeaterDmrProtocol::IsMessageWaiting(uint32_t wireId) const
+{
+	return IsDataWaiting(ntohl(wireId));
 }
 
 void CRepeaterDmrProtocol::FlushPrivate(void)

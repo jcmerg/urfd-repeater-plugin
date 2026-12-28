@@ -7,7 +7,8 @@ import threading
 import time
 
 from base import Admin, last_heard_list
-from clients.dmr import load_dmrid
+from clients.dmr import data_message, data_response, load_dmrid, slot_burst, to_bits
+from clients.dmr_text import Radio, motorola, standard
 
 NAMES = {i: cs for i, (cs, _) in load_dmrid().items()}
 PCS = 3     # FLCO of a unit to unit voice call
@@ -89,6 +90,16 @@ class Watch(threading.Thread):
         assert not rest, rest
         self.hidden({s for c in calls for s in c[:2]})
 
+    def messages(self, *messages):
+        """a line for each of these messages in this order and no other: (src, dst, from protocol, to protocol,
+        how it ended). Never what is in it"""
+        want = [rf"Private message {a} -> {b} from {self.name_of(src)} to {self.name_of(dst)}{re.escape(end)}$"
+                for src, dst, a, b, end in messages]
+        lines = self.lines()
+        assert len(lines) == len(want) and all(re.match(w, x) for w, x in zip(want, lines)), (want, lines)
+        assert not [x for x in self.log() if TEXT in x or TEXT.encode().hex() in x.lower()]
+        self.hidden({s for m in messages for s in m[:2]})
+
     @staticmethod
     def name_of(station):
         """by its ID; a string: an M17 station, by its callsign"""
@@ -123,6 +134,7 @@ def assert_hotspot_call(stream, src, dst, frames, slot=2):
 HOTSPOT, HOTSPOT2, GRACE = 1234001, 1234002, 1234007       # the last by M17
 X, Y = 1234006, 1234108
 HOLD, HANG = 1.9, 5.5
+TEXT = "meet at noon"
 
 
 def heard(rep, *stations):
@@ -249,9 +261,9 @@ def with_m17(host, rep, name, frames, pcm):
     assert abs(len(got[0].frames) - len(frames)) <= 6, (len(got[0].frames), len(frames))
 
 
-def switched_off(host, rep, reload, hotspot, frames):
+def switched_off(host, rep, reload, hotspot, frames, dropped):
     """[Private] Enable = false: as without private calls, no line and nothing on the air; a call to a TG
-    still links its module (Dial-a-TG)"""
+    still links its module (Dial-a-TG). dropped: the Debug line of a data burst"""
     heard(rep, (X, 1))
     assert reload("[Private]\nEnable = false\n"), "urfd-a was not reloaded"
     try:
@@ -264,6 +276,14 @@ def switched_off(host, rep, reload, hotspot, frames):
             cap, got = hotspot.stop_capture(), rep.calls_received(timeout=1.0)
             assert not cap.streams and not got, (cap.summary(), got)
             assert not w.lines(), w.lines()
+            # a message neither: dropped as all data
+            hotspot.start_capture()
+            rep.send_data(X, HOTSPOT, 1, message(X, HOTSPOT))
+            hotspot.send_data(X, message(HOTSPOT, X))
+            time.sleep(1.0)
+            hotspot.stop_capture()
+            assert not hotspot.data_packets() and not rep.data_packets(1) and not w.lines(), w.lines()
+            assert len([x for x in w.log() if dropped in x]) == len(message(X, HOTSPOT)), w.log()
             rep.send_call(X, 9003, 2, [], private=True)
             time.sleep(HOLD)
             assert [x for x in w.log() if "TS2" in x and "module C (TG9003)" in x], w.log()
@@ -290,3 +310,188 @@ def cut_when_gone(host, rep, name, hotspot, frames, leave):
     want = ("started, transcoded", "cut: the repeater is gone", "ended after 1 s")
     assert len(lines) == 3 and all(x.endswith(e) for x, e in zip(lines, want)), lines
     assert len(streams) == 1 and streams[0].ended and 0 < len(streams[0].frames) < len(frames), streams
+
+
+# ------------------------------------------------------------------ private messages
+
+def message(src, dst, blocks=4, rate="1/2", **kw):
+    size = {"1/2": 12, "3/4": 18, "1": 24}[rate]
+    return data_message(src, dst, TEXT.encode().ljust(size * blocks - 4), rate, **kw)
+
+
+def assert_message(packets, src, dst, sent, paced=False):
+    """one message, these bursts and no other: what is in them, a repeater has another sync and colour code"""
+    def plain(p):
+        bits = to_bits(p["burst"])
+        return p["dt"], slot_burst(bits[:98] + bits[166:], p["dt"])
+    assert [plain(p) for p in packets] == sent, [(p["dt"], p["burst"].hex()) for p in packets]
+    assert {(p["src"], p["dst"], p["private"]) for p in packets} == {(src, dst, True)}, packets
+    assert [p["seq"] for p in packets] == list(range(len(sent))) and len({p["sid"] for p in packets}) == 1, packets
+    if paced:
+        gaps = [b["t"] - a["t"] for a, b in zip(packets, packets[1:])]
+        assert all(0.03 < g < 0.1 for g in gaps) and sum(gaps) > 0.055 * len(gaps), gaps
+
+
+def messages(host, rep, name, hotspot, other):
+    """X on TS1 writes to the hotspot's station, whose radio answers with its response, and gets a message back.
+    A hotspot has the first preamble, a repeater every one. Then a call goes there: the slot is free again"""
+    with Watch(host) as w:
+        for h in (hotspot, other):
+            h.start_capture()
+        rep.clear()
+        there, answer, back = message(X, HOTSPOT), data_response(HOTSPOT, X), message(HOTSPOT, X, 5, "3/4")
+        rep.send_data(X, HOTSPOT, 1, there)
+        time.sleep(0.3)
+        assert_message(hotspot.data_packets(), X, HOTSPOT, there[:1] + there[3:])
+        hotspot.send_data(X, answer)
+        time.sleep(0.5)
+        assert_message(rep.data_packets(1), HOTSPOT, X, answer)
+        time.sleep(HOLD)
+        rep.clear()
+        hotspot.send_data(X, back)
+        time.sleep(HOLD + 0.5)
+        assert_message(rep.data_packets(1), HOTSPOT, X, back, paced=True)
+        assert not rep.data_packets(2)
+        for h in (hotspot, other):
+            h.stop_capture()
+        assert not other.data_packets(1) and not other.data_packets(2)
+        w.messages((X, HOTSPOT, name, "MMDVM", ", 4 blocks, delivered"), (HOTSPOT, X, "MMDVM", name, ", 5 blocks, delivered"))
+
+
+def messages_both_slots(host, rep, name, hotspot, hotspot2):
+    """Two radios of the repeater get a message at once, X on TS1 and Y on TS2; then Y writes to X, who is on the
+    other slot, and a rate that a repeater does not take is refused with its line"""
+    heard(rep, (X, 1), (Y, 2))
+    with Watch(host) as w:
+        a, b = message(HOTSPOT, X, 12), message(HOTSPOT2, Y, 8, "3/4")
+        together(lambda: hotspot.send_data(X, a), lambda: hotspot2.send_data(Y, b))
+        time.sleep(HOLD)
+        assert_message(rep.data_packets(1), HOTSPOT, X, a, paced=True)
+        assert_message(rep.data_packets(2), HOTSPOT2, Y, b, paced=True)
+        lines = w.lines()
+        assert len(lines) == 2 and all(re.search(r", (12|8) blocks, delivered$", x) for x in lines), lines
+    time.sleep(HANG)
+    rep.clear()
+    with Watch(host) as w:
+        c = message(Y, X, 6)
+        rep.send_data(Y, X, 2, c)
+        time.sleep(HOLD)
+        assert_message(rep.data_packets(1), Y, X, c, paced=True)
+        w.messages((Y, X, name, name, ", 6 blocks, delivered"))
+    time.sleep(HANG)
+    with Watch(host) as w:
+        hotspot.send_data(X, message(HOTSPOT, X, 3, "1"))
+        time.sleep(HOLD)
+        lines = w.lines()
+        assert len(lines) == 1 and lines[0].endswith("dropped: a data rate that the repeater does not take"), lines
+
+
+def message_then_call(host, rep, name, hotspot, frames):
+    """A message and then a call to the same radio: the slot is given back, the call is whole. And a message right
+    after a call of the same pair, which an IPSC repeater gets once its hang time is over"""
+    heard(rep, (X, 1))
+    time.sleep(HANG)
+    rep.clear()
+    sent = message(HOTSPOT, X)
+    hotspot.send_data(X, sent)
+    time.sleep(0.2)
+    hotspot.send_frames(frames, tg=X, private=True)
+    got = rep.calls_received(timeout=10)
+    assert len(got) == 1, got
+    assert_repeater_call(got[0], HOTSPOT, X, 1, len(frames))
+    hotspot.send_frames(frames, tg=X, private=True)
+    time.sleep(0.2)
+    rep.clear()
+    hotspot.send_data(X, sent)
+    time.sleep(3.5)
+    assert_message(rep.data_packets(1), HOTSPOT, X, sent, paced=True)
+    time.sleep(HANG)
+
+
+def message_waits(host, rep, name, hotspot, frames, leave):
+    """At a repeater that takes no data right after voice a message waits, longer than its source is awaited. Its one
+    line says what became of it: a call drops it; one goes out and the call drops the next, which waits behind it;
+    the repeater leaves (leave())"""
+    sent = message(HOTSPOT, X)
+    dropped = ", 4 blocks, dropped: "
+
+    def after_a_call(cut, *ends, first=1.9):
+        heard(rep, (X, 1))
+        time.sleep(HANG)
+        hotspot.send_frames(frames[:18], tg=X, private=True)
+        time.sleep(0.2)
+        rep.clear()
+        with Watch(host) as w:
+            hotspot.send_data(X, sent)
+            time.sleep(first)
+            assert not w.lines(), w.lines()     # no end yet
+            cut()
+            time.sleep(1.0)
+            lines = [x for x in w.lines() if x.startswith("Private message")]
+            assert len(lines) == len(ends) and all(x.endswith(e) for x, e in zip(lines, ends)), (lines, ends)
+            assert all(re.match(rf"Private message MMDVM -> {name} from {w.name_of(HOTSPOT)} to {w.name_of(X)}[ ,]", x)
+                       for x in lines), lines
+            time.sleep(HOLD)
+            assert [x for x in w.lines() if x.startswith("Private message")] == lines, w.lines()
+
+    def call():
+        hotspot.send_frames(frames[:18], tg=X, private=True)
+
+    def another_and_a_call():
+        hotspot.send_data(X, sent)
+        time.sleep(0.8)
+        assert_message(rep.data_packets(1), HOTSPOT, X, sent, paced=True)
+        call()
+
+    after_a_call(call, dropped + "voice on its timeslot")
+    assert len(rep.data_packets(1)) < len(sent), rep.data_packets(1)
+    # the second one is dropped while its source is still awaited, so before it has its length
+    after_a_call(another_and_a_call, ", 4 blocks, delivered", "dropped: voice on its timeslot", first=1.7)
+    after_a_call(leave, dropped + "the repeater is gone")
+
+
+class RadioAt:
+    """A radio at a repeater, for clients.dmr_text.Radio"""
+
+    def __init__(self, rep, dmrid):
+        self.rep, self.dmrid = rep, dmrid
+
+    def data_packets(self, slot):
+        return self.rep.data_packets(slot)
+
+    def send_data(self, dst, bursts, slot):
+        self.rep.send_data(self.dmrid, dst, slot, bursts)
+
+
+def texts_with_m17(host, rep, name):
+    """X writes to an M17 station and gets the response, in the DMR standard's format and in Motorola's; the answer
+    of the M17 station reaches X, who confirms it"""
+    from clients.m17 import M17Client
+    heard(rep, (X, 1))
+    grace = M17Client(host, callsign=NAMES[GRACE], module="A")
+    grace.connect()
+    try:
+        time.sleep(0.5)
+        with Watch(host) as w:
+            radio = Radio(RadioAt(rep, X), GRACE, 1)
+            for text, fmt in ((TEXT, standard), (TEXT + " too", motorola)):
+                radio.write(text, fmt, preambles=3)
+                p = radio.wait()
+                assert p and p["response"] == 0x08 and p["ns"] == (radio.ns - 1) % 8, p
+            ack = radio.wait()
+            assert ack and ack.get("tms_ack") and ack["number"] == 1, ack
+            radio.respond(ack)
+            assert [p[p.index(TEXT.encode()):-3].decode() for _, p in grace.packets] == [TEXT, TEXT + " too"], grace.packets
+            time.sleep(HANG)
+            grace.send_packet(TEXT.encode() + b"\0", dst=NAMES[X])
+            p = radio.wait()
+            assert p and p["text"] == TEXT, p
+            assert min(p["gaps"]) > 0.03 and max(p["gaps"]) < 0.15, p["gaps"]
+            radio.respond(p)
+            time.sleep(1.0)
+            n = f", {len(TEXT)} characters, delivered"
+            w.messages((X, NAMES[GRACE], name, "M17", n),
+                       (X, NAMES[GRACE], name, "M17", n.replace(str(len(TEXT)), str(len(TEXT) + 4))),
+                       (NAMES[GRACE], X, "M17", name, n + ", the radio confirmed it"))
+    finally:
+        grace.disconnect()

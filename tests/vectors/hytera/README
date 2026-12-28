@@ -1,10 +1,14 @@
 Hytera IP Multi-Site capture fixtures for the host tests (make check).
 
 Source: https://github.com/ShaYmez/RYSEN, directory tests/fixtures/hytera, commit 4af599c,
-the *.hex files copied unchanged. Licence of the source: GNU GPLv3 or later,
+the *.hex files, with the IDs replaced (see below). Licence of the source: GNU GPLv3 or later,
 Copyright (C) 2026 Shane Daley, M0VUB.
 
 Format: one packet as hex per line, lines starting with # are comments.
 
-These are upstream captures, unchanged: the IDs, names and callsigns in their comment lines come from
-the upstream project, not from this one.
+The radio IDs and the callsign of the captures are replaced by made-up ones (1234567, 1234568, N0CALL), with every
+code over them: LC, embedded LC, CSBK, data header, the addresses and checksums of the SMS, its CRC, and the octets
+in which a Hytera packet repeats bits of its payload. A first name in the text of sms_private_long_ts1.hex is
+replaced by a word of the same length, with the same checks. In hr1065_hmtp.hex the IDs are no radio amateur's and
+stay; the IPv4 address in its HMTPP2P1 envelopes is replaced by 192.0.2.1. All other bits are those of the upstream
+files.

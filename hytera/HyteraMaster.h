@@ -23,6 +23,7 @@
 #include "hytera/HyteraConst.h"
 #include "hytera/HyteraPacer.h"
 #include "hytera/HyteraRdac.h"
+#include "hytera/HyteraData.h"
 #include "hytera/HyteraVoice.h"
 #include "hytera/HyteraWire.h"
 
@@ -69,8 +70,10 @@ struct SHyteraSession : SColourCodeState
     Clock rdacWaitFrom = 0;        // registration or the last restart of a stalled RDAC exchange
     std::unique_ptr<CHyteraRdac> rdacState;   // null without RDAC
     std::unique_ptr<CHyteraVoice> voice;
+    CHyteraData data;
     std::unique_ptr<CHyteraPacer> pacer;
-    std::array<Clock, 3> lastOutbound{};      // by ts
+    std::array<Clock, 3> lastOutbound{};      // of voice, by ts
+    std::array<std::optional<Clock>, 3> lastDataOut{};   // of data, while the slot is held for it
 };
 
 class CHyteraMasterEvents
@@ -85,7 +88,10 @@ public:
     // announced sessions only: "re-registered", "timeout", "not allowed", "duplicate", "identity mismatch",
     // "reconfigured" or the reason given to Drop
     virtual void Removed(uint32_t peerId, const char *why) = 0;
-    virtual void DmrdIn(const SHyteraSession &s, const SDmrd &d) = 0;
+    // false: a data burst that urfd does not carry
+    virtual bool DmrdIn(const SHyteraSession &s, const SDmrd &d) = 0;
+    // a message, by its stream ID in SendDmrd, that does not go out as a whole. why: a string literal
+    virtual void MessageCut(uint32_t streamId, const char *why) = 0;
     virtual void Debug(const std::string &) {}
     virtual void Info(const std::string &) {}   // always logged: a learned colour code
 };
@@ -100,6 +106,7 @@ public:
     void Maintenance(Clock now);       // watchdog, identity wait, stalled RDAC, outbound gap, pacers
     // one DMRD for the repeater peerId only
     void SendDmrd(uint32_t peerId, const SDmrd &d, Clock now);
+    bool IsWaiting(uint32_t streamId) const;   // bursts of this message still wait to be sent
     Clock NextDeadline() const;        // +inf when idle
     std::vector<const SHyteraSession *> Sessions() const;
     // allow lists, timeout, identities; the port and the pool need a restart. A session whose IP gains, loses or
@@ -126,6 +133,8 @@ private:
     SHyteraSession *NewSession(uint32_t ip, unsigned pair, Clock now);
     void ResetSession(SHyteraSession &s, Clock now);
     void Announce(SHyteraSession &s);
+    void SendData(SHyteraSession &s, const SDmrd &d, Clock now);
+    void Cut(const std::vector<uint32_t> &streams, const char *why);   // MessageCut for each
     void SendMedia(const SHyteraSession &s, const Bytes &media72);
     void End(uint32_t ip, const char *why);
     void Refused(uint32_t ip, const std::string &line);   // a Debug line, once per source IP
