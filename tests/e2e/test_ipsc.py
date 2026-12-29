@@ -703,6 +703,16 @@ def test_private_messages_m17():
         private.texts_with_m17(HOST, p, "IPSC")
 
 
+def test_services_and_positions():
+    with peers(PEER_A) as (p,):
+        private.services_and_positions(HOST, p, "IPSC", reload_urfd)
+
+
+def test_access():
+    with peers(PEER_A) as (p,), hotspot(HOTSPOT, "A") as a, hotspot(HOTSPOT2, "B") as b:
+        private.access(HOST, p, reload_urfd, a, b, [SILENCE72] * 60)
+
+
 # ---------------------------------------------------------------- colour code
 
 def sent_colour_codes(c):

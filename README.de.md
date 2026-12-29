@@ -16,7 +16,7 @@ Sprechgruppe ist ein Modul, ein Slot trägt die Module seiner statischen TGs
 und das, auf dem er zuletzt gesendet hat. Jedes Plugin läuft allein oder beide
 nebeneinander; jedes wird in einem eigenen Namensraum gebaut.
 
-**Voraussetzung**: urfd-ng 4.49.1 oder neuer. Das Plugin passt nur zu dem urfd,
+**Voraussetzung**: urfd-ng 4.50.1 oder neuer. Das Plugin passt nur zu dem urfd,
 gegen das es gebaut wurde (Version, Build-Optionen und Klassen-Layouts werden
 beim Laden geprüft); also nach jedem urfd-Update neu bauen.
 
@@ -288,6 +288,24 @@ Messages` von urfd schaltet nur sie ab.
   lesen; das Textformat von Motorola und das UDP-Format des DMR-Standards sind
   nicht betroffen.
 
+Auch die Nummern der Dienste von urfd (`[Service.<id>]`) und die von `[APRS]`
+(`Numbers`) sind von einem Repeater aus erreichbar:
+
+- Ein Funkgerät schreibt einem Dienst und ruft ihn, und es bekommt dessen Texte
+  und Rufe. Der Dienst sieht die Station mit `"auth":"none"`: ein Repeater prüft
+  nicht, wer seine Funkgeräte sind.
+- Die Anmeldung (ARS) und die Position (LRRP) eines Funkgeräts als Daten an eine
+  Nummer von `[APRS]` gehen zu aprs.fi, urfd bestätigt sie und fragt die nächsten
+  ab, und die Textbefehle (`APRS`, `APRS OFF` …) wirken.
+- An einem Hytera-Repeater zählt nur, was er als private Daten über seinen
+  DMR-Port weitergibt. Seine eigenen Dienste für Anmeldung und GPS (RRS, GPS)
+  werden nicht angeboten: was ein Repeater für sie zurückhält, erreicht urfd nicht.
+
+`[Access]` von urfd gilt für einen Repeater wie für einen Hotspot: ein Modul, das
+sein Rufzeichen oder seine ID nicht hören darf, liegt auf keinem Zeitschlitz, auch
+wenn es zu seinen statischen TGs gehört, und worauf seine Funkgeräte sprechen
+dürfen, richtet sich nach deren eigenen IDs.
+
 ## Admin
 
 - **Admin-Seite**: der Abschnitt "IPSC repeaters" listet die angemeldeten
@@ -318,10 +336,10 @@ Messages` von urfd schaltet nur sie ab.
 
 ## Nicht unterstützt
 
-- Daten an eine Gruppe und Daten, die keine private Nachricht an eine Station sind
-  (etwa GPS-Daten an die ID eines Servers): sie werden verworfen. Die
-  Position eines Funkgeräts im Embedded LC seiner Sprache (GPS Info LC) kommt
-  dagegen bei urfd an: in Last Heard und, mit urfds `[APRS]`-Upload, bei aprs.fi.
+- Daten an eine Gruppe und Positionen als Daten an eine ID, die keine Nummer von
+  urfds `[APRS]` ist: urfd liest sie nicht. Die Position eines Funkgeräts im
+  Embedded LC seiner Sprache (GPS Info LC) kommt in jedem Fall bei urfd an: in Last
+  Heard und, mit urfds `[APRS]`-Upload, bei aprs.fi.
 - XCMP/XNL, Verkehr zwischen den Repeatern (sie sehen nur den Master), IPv6.
 
 ## Herkunft

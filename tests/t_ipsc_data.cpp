@@ -299,3 +299,26 @@ TEST(ipsc_data_end_packet_does_not_keep_a_message_waiting)
     CHECK(o.data.VoiceOut(2, 10.02) == (std::vector<uint32_t>{2}));
     CHECK(o.data.Waiting().empty());
 }
+
+// urfd answers a position: its acknowledgement is a header alone and ends its call, the request behind it is a call
+// of its own that waits until the repeater takes one
+TEST(ipsc_data_answers_of_urfd)
+{
+    SOutbound o;
+    const Bytes ack = FromHex("0140" "12d687" "12d688" "0008" "0000");
+    SDmrd a = Out(HEADER_BURST, 6, 1);
+    a.payload = BuildDataBurst(ack.data(), DT_DATA_HEADER, 1);
+    o.data.HandleOutbound(a, 10.0);
+    o.data.HandleOutbound(Out(HEADER_BURST, 6, 2), 10.06);
+    o.data.HandleOutbound(Out(BLOCK34_BURST, 8, 2), 10.12);
+    CHECK_EQ(o.sent.size(), size_t(1));
+    CHECK(o.data.Waiting() == (std::vector<uint32_t>{2}));
+    o.data.Poll(10.0 + DATA_AFTER_DATA_S + 0.07);
+    CHECK_EQ(o.sent.size(), size_t(3));
+    if (o.sent.size() != 3)
+        return;
+    CHECK(o.sent[0][17] & END_MSK);
+    CHECK(Bytes(o.sent[0].begin() + 38, o.sent[0].begin() + 50) == ack);
+    CHECK(!(o.sent[1][17] & END_MSK) && (o.sent[2][17] & END_MSK));
+    CHECK(o.sent[1][5] != o.sent[0][5] && o.sent[2][5] == o.sent[1][5]);
+}

@@ -22,9 +22,9 @@ endif
 
 # what changes class layouts must be as in urfd's Makefile, urfd checks it
 ifeq ($(debug), true)
-CFLAGS = -ggdb3 -DDEBUG -W -Werror -std=c++17 -fPIC -MMD -MD
+CFLAGS = -ggdb3 -DDEBUG -W -Werror -std=c++17 -fPIC -MMD
 else
-CFLAGS = -O2 -W -Werror -std=c++17 -fPIC -MMD -MD
+CFLAGS = -O2 -W -Werror -std=c++17 -fPIC -MMD
 endif
 ifneq ($(DHT), true)
 CFLAGS += -DNO_DHT
