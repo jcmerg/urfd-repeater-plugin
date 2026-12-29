@@ -378,15 +378,11 @@ TEST(private_data_to_dmrd_and_back)
         Feed(m, b, {IP_A, 1}, 1);
     CHECK_EQ(ev.dmrds.size(), size_t(2));
     CHECK(ev.msgs.empty());   // the packet that ends a call is none that is dropped
-    // from another IP, and as group data
-    for (Bytes b : Message())
-    {
+    // from another IP
+    for (const Bytes &b : Message())
         Feed(m, b, {IP_B, 1}, 1);
-        b[0] = 0x83;
-        Feed(m, b, {IP_A, 1}, 1);
-    }
     CHECK_EQ(ev.dmrds.size(), size_t(2));
-    CHECK_EQ(ev.msgs.size(), size_t(6));
+    CHECK_EQ(ev.msgs.size(), size_t(3));
     ev.sent.clear();
     for (const SDmrd &d : ev.dmrds)
         m.SendDmrd(RPT_B, d, 10.0);
@@ -396,6 +392,19 @@ TEST(private_data_to_dmrd_and_back)
     CHECK_EQ(ev.sent.size(), size_t(2));
     for (const SSent &s : ev.sent)
         CHECK(s.to.ip == IP_B && s.pkt.size() >= 50 && s.pkt[0] == PRIVATE_DATA);
+    // the same to a group
+    ev.dmrds.clear();
+    ev.sent.clear();
+    for (Bytes b : Message())
+    {
+        b[0] = GROUP_DATA;
+        Feed(m, b, {IP_A, 1}, 1);
+    }
+    CHECK(ev.dmrds.size() == 2 && !ev.dmrds[0].unit && !ev.dmrds[1].unit);
+    for (const SDmrd &d : ev.dmrds)
+        m.SendDmrd(RPT_B, d, 20.0);
+    m.Maintenance(20.1);
+    CHECK(ev.sent.size() == 2 && ev.sent[0].pkt[0] == GROUP_DATA && ev.sent[1].pkt[0] == GROUP_DATA);
 }
 
 TEST(private_data_that_does_not_go_out_is_reported)

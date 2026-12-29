@@ -84,9 +84,9 @@ public:
 	// registers again under another id, or another repeater at the address of
 	// one, gets a client of its own: the vendor layer must RemoveRepeater the
 	// old id first, or two clients share the address.
-	// vendorCallsign: the repeater's own callsign (Hytera RDAC), empty if none; it is
-	// taken again on every call, and a client whose callsign changes is replaced
-	// (streams closed, slots and Info kept)
+	// vendorCallsign: the repeater's own callsign (Hytera RDAC), empty if none; a configured
+	// one (<prefix>Callsign<id>) comes before it. Both are taken again on every call, and a
+	// client whose callsign changes is replaced (streams closed, slots and Info kept)
 	std::shared_ptr<CRepeaterClient> AddRepeater(uint32_t rptrId, const CIp &, const std::string &statics /*"TS1=..;TS2=.."*/,
 	                                             const std::string &vendorCallsign = {});
 	void RemoveRepeater(uint32_t rptrId);
@@ -122,15 +122,20 @@ protected:
 	// what SendPrivate left goes out
 	void FlushPrivate(void);
 
+	// texts to a talkgroup, from and to the repeaters on its module
+	bool TakesGroupTexts(void) const override { return true; }
+	char GroupTextModule(const CClient &, uint8_t slot, uint32_t tg) const override;
+	uint32_t GroupTextTG(const CClient &, char module, uint8_t &slot) const override;
+
 	// a DMR radio's GPS Info LC goes to last heard and, with [APRS], to APRS-IS
 	bool ReadsDmrGps(void) const override { return true; }
 
 	// the repeater with this id; the caller holds the clients lock (GetClients)
 	std::shared_ptr<CRepeaterClient> FindRepeater(CClients *, uint32_t rptrId) const;
-	// the callsign of a repeater: its own one (AddRepeater's vendorCallsign) if urfd
+	// the callsign of a repeater: the configured one or its own (AddRepeater) if urfd
 	// takes it, else from the DMR ID database, else RPT<id>
 	CCallsign RepeaterCallsign(uint32_t rptrId) const;
-	static CCallsign CallsignFor(uint32_t rptrId, const std::string &vendorCallsign);
+	static CCallsign CallsignFor(uint32_t rptrId, const std::string &ownCallsign);
 
 	// stream helpers
 	void OnDvHeaderPacketIn(std::unique_ptr<CDvHeaderPacket> &, const CIp &, uint8_t cmd, uint8_t callType, uint8_t slot, uint32_t sourceTG = 0);
@@ -209,10 +214,12 @@ protected:
 	// private frames to the repeaters. The vendor layer calls DmrdIn and RemoveRepeater from
 	// inside its own work, where SendDmrd must not run: they wait here for FlushPrivate
 	std::vector<SDmrd> m_PrivateOut;
+	// texts to a talkgroup with bursts at the vendor layer, by SDmrd::streamId: repeater and TG
+	std::map<uint32_t, std::pair<uint32_t, uint32_t>> m_GroupTextsOut;
 
-	// the repeaters' own callsigns by id (AddRepeater, RemoveRepeater)
-	mutable std::mutex m_VendorMutex;
-	std::map<uint32_t, std::string> m_VendorCallsigns;
+	// the repeaters' configured or own callsigns by id (AddRepeater, RemoveRepeater)
+	mutable std::mutex m_OwnMutex;
+	std::map<uint32_t, std::string> m_OwnCallsigns;
 
 	// TG mapping
 	CTGModuleMap m_TGMap;	// LoadFromConfig(<prefix>, <name>)

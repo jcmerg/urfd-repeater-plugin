@@ -340,7 +340,7 @@ class HyteraRepeater:
         self.coll = {}                       # ts -> (EmbeddedCollector, talker alias blocks, superframe)
         self.last_rx = 0.0
         self.unknown = []
-        self.data = []                     # (time, media body) of private data
+        self.data = []                     # (time, media body) of data
         self.tx_lock = threading.Lock()    # of seq: calls on both slots are built in threads of their own
         self.on_call = None                  # callback(Call) at a terminator (playback)
         self.templates = None
@@ -719,8 +719,8 @@ class HyteraRepeater:
         """Packets as they are (bytes or hex lines), one every 60 ms, on the media path."""
         self._paced([bytes.fromhex(x) if isinstance(x, str) else bytes(x) for x in lines])
 
-    def send_data(self, src, dst, ts, bursts):
-        """A private message [(data type, 33 byte burst)], a packet every 60 ms, each on the line of the
+    def send_data(self, src, dst, ts, bursts, private=True):
+        """A message to a radio or a group [(data type, 33 byte burst)], a packet every 60 ms, each on the line of the
         captured SMS (sms_private_hello_ts1.hex, the rate 3/4 block sms_private_pd685g_34_ts2.hex) for its slot type."""
         dmr = _dmr()
         lines = {p[18:20]: p for p in load_hex("sms_private_hello_ts1.hex") + load_hex("sms_private_pd685g_34_ts2.hex")}
@@ -734,14 +734,14 @@ class HyteraRepeater:
             bits = dmr.to_bits(burst)
             p[MEDIA_PAYLOAD_OFFSET:MEDIA_PAYLOAD_OFFSET + MEDIA_PAYLOAD_LEN] = burst_to_payload(
                 dmr.slot_burst(bits[:98] + bits[166:], dt, self.cc, dmr.SYNC_BS_DATA))
-            p[MEDIA_CALL_TYPE_OFFSET] = CALL_PRIVATE
+            p[MEDIA_CALL_TYPE_OFFSET] = CALL_PRIVATE if private else CALL_GROUP
             p[MEDIA_DESTINATION_OFFSET:MEDIA_DESTINATION_OFFSET + 4] = (dst << 8).to_bytes(4, "little")
             p[MEDIA_SOURCE_OFFSET:MEDIA_SOURCE_OFFSET + 4] = (src << 8).to_bytes(4, "little")
             out.append(bytes(p))
         self._paced(out)
 
     def data_packets(self, ts):
-        """The private data the master sent on this slot, as MMDVMClient.data_packets has it: the burst on
+        """The data the master sent on this slot, as MMDVMClient.data_packets has it: the burst on
         colour code 1. A message begins with sequence 0."""
         dmr = _dmr()
         out, sid = [], 0

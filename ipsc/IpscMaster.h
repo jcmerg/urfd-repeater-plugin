@@ -79,7 +79,7 @@ public:
     bool IsWaiting(uint32_t streamId) const;      // bursts of this message still wait to be sent
     Clock NextDeadline() const;                   // +inf when idle
     std::vector<const SIpscSession *> Sessions() const;
-    // private data is carried: the master says so to its repeaters
+    // data is carried: the master says so to its repeaters
     void SetCarriesData(bool on) { m_CarriesData = on; }
     void Reconfigure(const SIpscMasterConfig &cfg);   // drops sessions that are no longer allowed
     // ends a session (Removed with why); the repeater registers again on its own. False if there is none

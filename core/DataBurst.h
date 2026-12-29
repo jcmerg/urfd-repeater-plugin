@@ -17,7 +17,7 @@
 
 RPT_NS_BEGIN
 
-// data types of the slot type (ETSI TS 102 361-1, table 6.1), the ones a repeater carries as private data
+// data types of the slot type (ETSI TS 102 361-1, table 6.1), the ones a repeater carries as data
 constexpr uint8_t DT_CSBK        = 3;
 constexpr uint8_t DT_DATA_HEADER = 6;
 constexpr uint8_t DT_RATE_12     = 7;
@@ -27,7 +27,7 @@ constexpr bool IsDataType(uint8_t dataType)
 {
     return dataType == DT_CSBK || dataType == DT_DATA_HEADER || dataType == DT_RATE_12 || dataType == DT_RATE_34;
 }
-// a DMRD of private data: a data sync frame of one of these types
+// a DMRD of data: a data sync frame of one of these types
 inline bool IsDataDmrd(const SDmrd &d) { return d.frameType == 2 && IsDataType(d.dtypeVseq); }
 
 // octets of a burst: 18 for rate 3/4, else 12

@@ -1,4 +1,4 @@
-// IPSC private data packets (opcode 0x84) <-> DMRD, and their way out to a repeater
+// IPSC data packets, to a group (opcode 0x83) and private (0x84), <-> DMRD, and their way out to a repeater
 //
 // The format is the one of dmrgo v2.0.8 (v2/transport/ipsc) and ipsc2mmdvm ccc0c69 (internal/ipsc/translator.go),
 // both MIT, Copyright (c) 2023-2026 Jacob McSwain, which have it from captures of an XPR 8400 in both directions.
@@ -39,7 +39,7 @@ public:
     // a data packet of the repeater peerId (auth stripped): its burst, or nothing for one that carries none
     std::optional<SDmrd> Translate(const uint8_t *p, size_t n, uint32_t peerId);
 
-    // a private data burst of urfd: at once, or as soon as the repeater takes it. False: too many wait
+    // a data burst of urfd: at once, or as soon as the repeater takes it. False: too many wait
     bool HandleOutbound(const SDmrd &d, Clock now);
     // urfd sends voice on this slot: what still waits there is dropped. The stream IDs of those messages
     std::vector<uint32_t> VoiceOut(uint8_t ts, Clock now);
@@ -63,6 +63,7 @@ private:
     struct SOut
     {
         bool open = false;           // a call without its last packet
+        bool unit = true;            // private
         uint32_t streamId = 0, control = 0, src = 0, dst = 0;
         uint8_t callSeq = 0, cc = 1;
         bool first = true;

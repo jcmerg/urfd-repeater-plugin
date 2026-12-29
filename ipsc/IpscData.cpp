@@ -1,4 +1,4 @@
-// IPSC private data packets <-> DMRD, see ipsc/IpscData.h
+// IPSC data packets <-> DMRD, see ipsc/IpscData.h
 //
 // Follows dmrgo v2.0.8 v2/transport/ipsc/user.go and ipsc2mmdvm ccc0c69 internal/ipsc/translator.go,
 // MIT, Copyright (c) 2023-2026 Jacob McSwain
@@ -62,7 +62,7 @@ std::optional<SDmrd> CIpscData::Translate(const uint8_t *p, size_t n, uint32_t p
     d.dst = Get24(p + GV_DST_GROUP_OFF);
     d.rptr = peerId;
     d.slot = ts;
-    d.unit = true;
+    d.unit = p[0] != GROUP_DATA;
     d.frameType = 2;
     d.dtypeVseq = type;
     d.streamId = in.streamId;
@@ -73,7 +73,7 @@ std::optional<SDmrd> CIpscData::Translate(const uint8_t *p, size_t n, uint32_t p
 // octets 0 to 29
 Bytes CIpscData::Head(SOut &o, uint8_t ts, bool last)
 {
-    Bytes b{PRIVATE_DATA};
+    Bytes b{o.unit ? PRIVATE_DATA : GROUP_DATA};
     Put(b, m_MasterId, 32);
     b.push_back(o.callSeq);
     Put(b, o.src, 24);
@@ -114,7 +114,7 @@ void CIpscData::EndCall(uint8_t ts, Clock now)
 
 bool CIpscData::HandleOutbound(const SDmrd &d, Clock now)
 {
-    if (!d.unit || !IsDataDmrd(d))
+    if (!IsDataDmrd(d))
         return true;
     const uint8_t ts = d.slot == 2 ? 2 : 1;
     SOut &o = m_Out[ts];
@@ -126,6 +126,7 @@ bool CIpscData::HandleOutbound(const SDmrd &d, Clock now)
     {
         o.open = o.first = true;
         o.streamId = d.streamId;
+        o.unit = d.unit;
         o.src = d.src;
         o.dst = d.dst;
         o.callSeq = ++m_CallSeq;

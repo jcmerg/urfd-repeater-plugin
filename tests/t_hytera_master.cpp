@@ -939,7 +939,7 @@ TEST(sms_is_dropped_with_debug)
     CHECK_EQ(Containing(ev.debug, "data dropped: slot 0x3333 ts1 1234567 -> 1234568"), size_t(4));
 }
 
-TEST(private_sms_is_taken_and_group_data_is_not)
+TEST(sms_is_taken_private_and_to_a_group)
 {
     CFake ev;
     ev.takesData = true;
@@ -950,14 +950,17 @@ TEST(private_sms_is_taken_and_group_data_is_not)
         Media(m, ev, b);
     CHECK_EQ(ev.in.size(), lines.size());
     CHECK(ev.debug.empty());
+    const uint32_t stream = ev.in.empty() ? 0 : ev.in.back().d.streamId;
     ev.in.clear();
     for (Bytes &b : lines)
     {
         b[MEDIA_CALL_TYPE_OFFSET] = CALL_GROUP;
         Media(m, ev, b);
     }
-    CHECK(ev.in.empty());
-    CHECK_EQ(Containing(ev.debug, "data dropped"), lines.size());
+    CHECK_EQ(ev.in.size(), lines.size());
+    for (const auto &x : ev.in)
+        CHECK(!x.d.unit && x.d.streamId != stream && x.d.streamId == ev.in[0].d.streamId);
+    CHECK(ev.debug.empty());
 }
 
 TEST(data_in_a_call_leaves_the_call_alone)

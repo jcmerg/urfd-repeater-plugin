@@ -642,29 +642,25 @@ def test_parrot():
     assert q["pesq"] is not None and q["pesq"] >= floor, q
 
 
-def test_data_dropped():
+def test_data_opens_no_stream():
     """A captured SMS (RYSEN's sms_private_hello_ts1.hex: CSBK preamble, data header, 1/2 rate
-    blocks), here to a group, opens no stream: last heard stays as it was, a hotspot on TG 9001
-    hears nothing, and urfd-a's log has the master's "data dropped" lines (Debug)."""
+    blocks), here to a group, which its header does not name, goes nowhere: last heard stays as
+    it was and a hotspot on TG 9001 gets nothing."""
     r = rpt()
     sms = [bytes(p[:MEDIA_CALL_TYPE_OFFSET]) + bytes([CALL_GROUP]) + bytes(p[MEDIA_CALL_TYPE_OFFSET + 1:])
            for p in load_hex("sms_private_hello_ts1.hex")]
     time.sleep(HOLD)
     before = last_heard_list(HOST)[:1]
-    log0 = len(urfd_log().splitlines())
     with hotspot(HOTSPOT2, "A") as hs:
         hs.start_capture()
         r.send_raw(sms)
         time.sleep(HOLD + 0.5)
         cap = hs.stop_capture()
+        data = hs.data_packets(1) + hs.data_packets(2)
     after = last_heard_list(HOST)[:1]
-    dropped = [l for l in urfd_log().splitlines()[log0:] if "data dropped" in l]
-    save("data_dropped", {"before": before, "after": after, "hotspot": cap.summary(), "log": dropped[:12],
-                          "packets": len(sms)})
+    save("data_opens_no_stream", {"before": before, "after": after, "hotspot": cap.summary(), "packets": len(sms)})
     assert after == before, (before, after)
-    assert not cap.streams, cap.summary()
-    assert len(dropped) == len(sms), dropped
-    assert all(" ts1 " in l and "slot 0x" in l for l in dropped), dropped
+    assert not cap.streams and not data, (cap.summary(), data)
 
 
 @pytest.mark.needs_ambe
@@ -975,6 +971,25 @@ def test_private_message_then_call(speech):
     p = rpt()
     with hotspot(HOTSPOT, "A") as a:
         private.message_then_call(HOST, p, "Hytera", a, speech[1])
+
+
+def test_group_texts():
+    """also to a Motorola repeater"""
+    p, m = rpt(), IpscPeer(HOST, 56002, 123457, "0123456789ABCDEF")
+    try:
+        assert m.register(), "the IPSC peer is not registered"
+        with hotspot(HOTSPOT, "A") as a, hotspot(HOTSPOT2, "C") as b:
+            private.group_texts(HOST, p, "Hytera", a, b, m)
+    finally:
+        m.deregister(1.0)
+        m.close()
+
+
+def test_configured_callsign():
+    """before the RDAC callsign"""
+    rpt()
+    private.configured_callsign(reload_urfd, "Hytera", RPT, lambda: rows()[RPT], urfd_log)
+    assert rows()[RPT]["callsign"] == RPT_CS
 
 
 def test_private_messages_m17():

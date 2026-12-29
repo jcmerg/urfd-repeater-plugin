@@ -12,6 +12,7 @@
 #include "Defines.h"
 #include "Global.h"
 
+#include "core/RepeaterCallsign.h"
 #include "core/RepeaterConfig.h"
 
 RPT_NS_BEGIN
@@ -88,6 +89,15 @@ bool CRepeaterIni::Key(CConfigure &cfg, const std::string &key, const std::strin
 		else
 			m_Repeaters[*id.begin()] = value;
 	}
+	else if (key.compare(0, 8, "Callsign") == 0)
+	{
+		std::string what;
+		if (!AddRepeaterCallsign(m_Callsigns, key.substr(8), value, what))
+		{
+			std::cerr << m_Err << what << std::endl;
+			error = true;
+		}
+	}
 	else
 		return false;
 	return true;
@@ -128,6 +138,8 @@ bool CRepeaterIni::Finish(CConfigure &cfg)
 		cfg.Set(m_Prefix + "TG" + std::to_string(tg), value);
 	for (const auto &[id, value] : m_Repeaters)
 		cfg.Set(m_Prefix + "Repeater" + std::to_string(id), value);
+	for (const auto &[id, value] : m_Callsigns)
+		cfg.Set(m_Prefix + "Callsign" + std::to_string(id), value);
 	return rval;
 }
 

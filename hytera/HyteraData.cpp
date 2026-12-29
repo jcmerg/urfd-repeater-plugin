@@ -1,4 +1,4 @@
-// Hytera IP Multi-Site private data (SMS) <-> DMRD
+// Hytera IP Multi-Site data (SMS, private and to a group) <-> DMRD
 //
 // Port of the data half of RYSEN hytera_voice.py HyteraVoiceTranslator (RYSEN 4af599c, GPLv3),
 // Copyright (C) 2026 Shane Daley, M0VUB <shane@freestar.network>
@@ -29,10 +29,12 @@ std::optional<SDmrd> CHyteraData::Translate(const uint8_t *p, size_t n, uint32_t
     if (!ts || !slotDtype)
         return std::nullopt;
     const auto ids = *MediaRadioIds(p, n);
+    const bool unit = *MediaCallType(p, n) == CALL_PRIVATE;
     const uint8_t seq = p[MEDIA_SEQUENCE_OFFSET];
     SIn &in = m_In[*ts];
     // deviation from hytera_voice.py: a stream ends also after OUTBOUND_GAP_TIMEOUT_S without a burst
-    const bool sameCall = in.stream && in.src == ids.first && in.dst == ids.second && now < in.last + OUTBOUND_GAP_TIMEOUT_S;
+    const bool sameCall = in.stream && in.unit == unit && in.src == ids.first && in.dst == ids.second &&
+                          now < in.last + OUTBOUND_GAP_TIMEOUT_S;
     if (sameCall && in.seq == seq)
         return std::nullopt;
 
@@ -46,6 +48,7 @@ std::optional<SDmrd> CHyteraData::Translate(const uint8_t *p, size_t n, uint32_t
     const bool lastBlock = in.lastType == DT_RATE_12 || in.lastType == DT_RATE_34;
     if (!sameCall || (!header && !block && in.lastType != DT_CSBK) || (header && lastBlock))
         in.stream = uint32_t(m_Rng()) | 1;
+    in.unit = unit;
     in.src = ids.first;
     in.dst = ids.second;
     in.seq = seq;
@@ -59,7 +62,7 @@ std::optional<SDmrd> CHyteraData::Translate(const uint8_t *p, size_t n, uint32_t
     d.dst = ids.second;
     d.rptr = peerId;
     d.slot = *ts;
-    d.unit = true;
+    d.unit = unit;
     d.frameType = 2;
     d.streamId = in.stream;
     d.rssi = HyteraUplinkRssi(p, n);
@@ -79,7 +82,7 @@ Bytes CHyteraData::Encode(const SDmrd &d, uint8_t cc, uint8_t quality)
     auto burst = d.payload;
     SetBurstSlotType(burst.data(), cc, d.dtypeVseq);
     return BuildHyteraMedia(out.seq++, ts, PACKET_MEDIA, slotType, d.src, d.dst,
-                            *DmrdPayloadToHytera(burst.data(), burst.size(), quality), false, true, cc);
+                            *DmrdPayloadToHytera(burst.data(), burst.size(), quality), false, d.unit, cc);
 }
 
 RPT_NS_END

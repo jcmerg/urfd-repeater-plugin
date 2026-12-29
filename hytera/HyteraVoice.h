@@ -52,7 +52,7 @@ public:
         UNKNOWN_CALL_TYPE,   // neither group nor private
         UNKNOWN_SLOT,        // unknown timeslot marker or slot type
         CONTROL,             // wakeup, Hytera sync
-        DATA,                // SMS / data slot types: CHyteraData has the private ones
+        DATA,                // SMS / data slot types: CHyteraData has them
         DUPLICATE,           // the slot's last wire sequence again
         NO_STREAM,           // terminator without its stream
         NO_STREAM_ID,        // the stream factory gave 0

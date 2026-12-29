@@ -16,7 +16,7 @@ Sprechgruppe ist ein Modul, ein Slot trägt die Module seiner statischen TGs
 und das, auf dem er zuletzt gesendet hat. Jedes Plugin läuft allein oder beide
 nebeneinander; jedes wird in einem eigenen Namensraum gebaut.
 
-**Voraussetzung**: urfd-ng 4.50.1 oder neuer. Das Plugin passt nur zu dem urfd,
+**Voraussetzung**: urfd-ng 4.50.5 oder neuer. Das Plugin passt nur zu dem urfd,
 gegen das es gebaut wurde (Version, Build-Optionen und Klassen-Layouts werden
 beim Laden geprüft); also nach jedem urfd-Update neu bauen.
 
@@ -80,6 +80,7 @@ TG9001 = A,TS1
 Repeater123456 = TS1=9001;TS2=9002 # die statischen TGs von Repeater 123456
 ColourCode = 1                     # bevor ein Repeater gesendet hat
 ColourCode123456 = 3               # Repeater 123456 immer auf Colour Code 3
+Callsign123456 = N0CAL             # sein Rufzeichen in urfd
 ```
 
 Die Schlüssel liegen als `ipsc<Key>` in urfds Konfiguration.
@@ -102,12 +103,13 @@ Die Schlüssel liegen als `ipsc<Key>` in urfds Konfiguration.
 | `TG<n> = <M>[,TS1\|TS2]` | | die TG-Zuordnung, wie `[MMDVM]`: TG `<n>` ist Modul `<M>` auf diesem Slot (TS2, wenn keiner angegeben ist) |
 | `TGs = auto[,TS1\|TS2]` | | jedes Modul mit Sprechgruppe (`[Modules] TG<M>`) bekommt sie als TG, auf TS2, wenn kein Slot genannt ist; eine `TG`-Zeile des Moduls oder der Nummer hat Vorrang |
 | `Repeater<id> = TS1=<tg>[,<tg>];TS2=...` | keine | die statischen TGs von Repeater `<id>`, in der Options-Syntax der Hotspots; jede TG muss in der TG-Zuordnung stehen |
+| `Callsign<id> = <Rufzeichen>` | keins | das Rufzeichen von Repeater `<id>` (1–4294967295) in urfd, vor seinem eigenen und der DMR-ID-Datenbank: 3 bis 7 Buchstaben und Ziffern, mit einer Ziffer, nicht drei Ziffern am Anfang, höchstens drei Buchstaben nach der letzten Ziffer. Alles andere ist ein Fehler, ebenso eine ID zweimal |
 | `BlockProtocols` | | Protokolle, die zu und von den Repeatern gesperrt sind, wie bei den anderen Protokollen |
 | `Debug` | false | protokolliert die Pakete, die der Master verwirft (XCMP/XNL, nicht übertragene Daten, unbekannte Opcodes) |
 | `ColourCode` | 1 | der Colour Code dessen, was an einen Repeater geht, bis der Master einen von ihm gelernt hat und keiner für ihn eingestellt ist, 0–15; alles andere ist ein Fehler |
 | `ColourCode<id> = <n>` | keiner | der Colour Code von Repeater `<id>` (1–4294967295), 0–15, der den gelernten schlägt. Ein Wert außerhalb 0–15 ist ein Fehler, ebenso eine ID zweimal (`ColourCode123456` und `ColourCode0123456` sind dieselbe ID) |
 
-Ein Reload (SIGHUP) liest die TG-Zuordnung, die statischen TGs der angemeldeten
+Ein Reload (SIGHUP) liest die TG-Zuordnung, die statischen TGs und Rufzeichen der angemeldeten
 Repeater, `TalkerAlias`, `DynamicTimeout`, `FallbackDmrId`, `Debug` und die
 Einstellungen des Masters (Schlüssel, Zulassungslisten, Timeout, `ColourCode`,
 `ColourCode<id>`) neu ein. Repeater, die nicht mehr zugelassen sind, werden
@@ -134,12 +136,13 @@ Sitzung: eine erneute Anmeldung von derselben IP behält ihn, eine neue Sitzung
 DMRD Richtung urfd bleibt auf Colour Code 1. Gegen den Simulator auf Colour
 Code 3 getestet, nicht an einem echten Repeater mit anderem Colour Code als 1.
 
-Das urfd-Rufzeichen eines Repeaters kommt aus der DMR-ID-Datenbank. Das eigene
-Rufzeichen eines Hytera-Repeaters aus RDAC geht vor, wenn urfd es als
-Rufzeichen annimmt (3 bis 7 Buchstaben und Ziffern, mit einer Ziffer); der
-Gatekeeper prüft dieses Rufzeichen, ein Eintrag in Black- oder Whitelist dafür
-gilt also. Eine Repeater-ID, die in keinem von beiden steht, bekommt ein
-eigenes: `RPT<id>` bis 4 Ziffern,
+Das urfd-Rufzeichen eines Repeaters ist das erste von diesen: `Callsign<id>`
+seines Abschnitts, das eigene Rufzeichen eines Hytera-Repeaters aus RDAC, wenn
+urfd es als Rufzeichen annimmt (3 bis 7 Buchstaben und Ziffern, mit einer
+Ziffer, nicht drei Ziffern am Anfang, höchstens drei Buchstaben nach der letzten
+Ziffer), die DMR-ID-Datenbank. Der Gatekeeper prüft dieses Rufzeichen, ein
+Eintrag in Black- oder Whitelist dafür gilt also. Eine Repeater-ID ohne eines davon
+bekommt ein eigenes: `RPT<id>` bis 4 Ziffern,
 `R<id>` bis 6 Ziffern, und für längere IDs eine eindeutige Form wie `S02N9C7`
 (ein Buchstabe und fünf Base-36-Ziffern für die ID ohne ihre letzte Ziffer,
 dann diese Ziffer).
@@ -218,6 +221,7 @@ MaxRepeaters = 16                  # Dienst-Ports 50001-50032
 AllowedIds = 123456,123457,123458  # leer: jeder Repeater
 Identity123457 = 192.0.2.10,HMTP   # ein HR1065 ohne RDAC unter dieser IP ist 123457
 Identity123458 = 192.0.2.11,CC3    # Repeater 123458 unter dieser IP, immer Colour Code 3
+Callsign123457 = N0CAL             # sein Rufzeichen in urfd
 ColourCode = 1                     # bevor ein Repeater gesendet hat
 TGs = auto
 Repeater123456 = TS1=9001;TS2=9002
@@ -232,11 +236,11 @@ Die Schlüssel liegen als `hytera<Key>` in urfds Konfiguration.
 | `MaxRepeaters` | 16 | Repeater gleichzeitig, 1–256; die Dienst-Ports sind `Port+1` … `Port+2*MaxRepeaters` (Repeater-Paar i: DMR `Port+1+2i`, RDAC `Port+2+2i`); eine Änderung braucht einen Neustart |
 | `Identity<id> = <ipv4>[,HMTP][,NORDAC][,CC<n>]` | keine | ein Repeater, der sich von dieser IP anmeldet, ist `<id>` (1–16777215). `HMTP` ist für einen HR1065 ohne RDAC (HMTP-Sprache auf dem P2P-Port, sofort angemeldet), `NORDAC` lässt den RDAC-Austausch aus, `CC<n>` (0–15, z. B. `CC3`) ist sein Colour Code, der den gelernten schlägt. Groß-/Kleinschreibung der Flags egal. Eine ID oder IP doppelt ist ein Fehler (`Identity123456` und `Identity0123456` sind dieselbe ID), ebenso ein Colour Code außerhalb 0–15 oder `CC` doppelt |
 | `ColourCode` | 1 | der Colour Code dessen, was an einen Repeater geht, bis von ihm ein Feld ohne Bitfehler angekommen ist und solange keiner für ihn konfiguriert ist, 0–15; alles andere ist ein Fehler |
-| `AllowedIds`, `AllowedIps`, `KeepaliveTimeout`, `TalkerAlias`, `DynamicTimeout`, `FallbackDmrId`, `TG<n>`, `TGs`, `Repeater<id>`, `BlockProtocols`, `Debug` | wie `[IPSC]` | wie in `[IPSC]`; `Debug` protokolliert, was der Master verwirft, und die RDAC-Identitäten |
+| `AllowedIds`, `AllowedIps`, `KeepaliveTimeout`, `TalkerAlias`, `DynamicTimeout`, `FallbackDmrId`, `TG<n>`, `TGs`, `Repeater<id>`, `Callsign<id>`, `BlockProtocols`, `Debug` | wie `[IPSC]` | wie in `[IPSC]`; `Debug` protokolliert, was der Master verwirft, und die RDAC-Identitäten |
 
 Eine `Repeater<id>`-Zeile doppelt für eine ID ist in beiden Abschnitten ein
 Fehler. Ein Reload (SIGHUP) wirkt wie bei `[IPSC]`: TG-Zuordnung, statische TGs
-der angemeldeten Repeater, `TalkerAlias`, `DynamicTimeout`, `FallbackDmrId`,
+und Rufzeichen der angemeldeten Repeater, `TalkerAlias`, `DynamicTimeout`, `FallbackDmrId`,
 `Debug` sowie Zulassungslisten, Timeout, Identitäten und `ColourCode`. Ein Repeater, dessen
 `Identity`-Zeile hinzukommt, wegfällt oder sich ändert, wird entfernt und
 meldet sich neu an; ändert sich nur sein `CC<n>`, wirkt das ohne Neuanmeldung.
@@ -262,7 +266,7 @@ gerufen.
   Sprach-LC.
 - Ein verschlüsselter Einzelruf wird abgelehnt.
 - Ist `[Private]` aus, bewirkt ein Einzelruf nur, was die Befehle bewirken, und
-  private Daten werden verworfen.
+  Daten werden verworfen.
 
 Private Textnachrichten (SMS) nehmen dieselben Wege, an einem IPSC-Repeater als
 private Datenpakete, an einem Hytera-Repeater als dessen SMS. `[Private]
@@ -287,6 +291,24 @@ Messages` von urfd schaltet nur sie ab.
   die Kopie einer Präambel. So eine Nachricht eines Funkgeräts dort kann niemand
   lesen; das Textformat von Motorola und das UDP-Format des DMR-Standards sind
   nicht betroffen.
+
+Ein Text an eine Sprechgruppe geht von einem Repeater zu jedem anderen Repeater
+und Hotspot auf dem Modul dieser Sprechgruppe und von diesen zum Repeater,
+jeweils auf dem Zeitschlitz und der Sprechgruppe, auf denen er das Modul hat; an
+einem IPSC-Repeater als Gruppen-Datenpakete, an einem Hytera-Repeater als dessen
+SMS an eine Gruppe.
+
+- urfd liest den Text (Motorolas Format, das des DMR-Standards und Hyteras) und
+  sendet ihn im Format des Absenders weiter, unbestätigt und mit einer Präambel.
+  Ein verschlüsselter oder beschädigter geht nirgendwohin, ebenso alle anderen
+  Daten an eine Sprechgruppe.
+- Der Repeater muss auf dem Modul sein, durch eine statische TG oder seine
+  dynamische: ein Text verbindet keines. Der Repeater, von dem er kam, bekommt
+  ihn nicht zurück.
+- Ein Text wartet bis zu einer Minute auf einen freien Zeitschlitz, und das Log
+  nennt die Sprechgruppe und den Repeater, den er nicht erreicht hat.
+- Was für die Rufe einer Station gilt, gilt für ihre Texte: Gatekeeper,
+  `[Access]`, `BlockProtocols`. `[Private] Messages` schaltet auch sie ab.
 
 Auch die Nummern der Dienste von urfd (`[Service.<id>]`) und die von `[APRS]`
 (`Numbers`) sind von einem Repeater aus erreichbar:
@@ -396,8 +418,8 @@ IPSC-Master (`ipsc/IpscMaster.cpp`, aus RYSEN `ipsc_master.py` und der Sitzungsz
 - NAT-Rebind: eine erneute Anmeldung mit gleicher ID von gleicher IP und neuem Port übernimmt den Port und behält die Sitzung. Eine erneute Anmeldung von anderer IP wird abgelehnt, wie bei RYSEN.
 - Der Port Richtung Repeater folgt dem Quellport jedes authentifizierten Pakets von der IP der Sitzung, wie in `ipsc_proxy.py`; ein NAT-Rebind braucht so keine neue Anmeldung. Ein Repeater, dessen öffentliche IP wechselt, wird abgelehnt, bis seine alte Sitzung abgelaufen ist.
 - Keep-alive, `MASTER_ALIVE_REQ`, `PEER_LIST_REQ` und `DE_REG_REQ` gelten nur von der IP der Sitzung (RYSEN prüft bei Alive und Abmeldung nur die ID).
-- Keine Proxy-Nachrichten (`PRIN`/`PRCL`), kein Selfcare, keine ACL-Dateien und kein `send_config`; `AllowedIds` und `AllowedIps` der Konfiguration ersetzen die ACLs. XCMP/XNL, Gruppendaten und unbekannte Opcodes werden verworfen.
-- Private Daten (`ipsc/IpscData.cpp`; RYSEN verwirft sie) folgen dmrgo und ipsc2mmdvm: die Pakete des Opcodes 0x84 mit den Burst-Typen 3, 6, 7 und 8, das Ende-Flag am letzten Block, den der Header ankündigt, das 0x13-Paket, wenn ein Ruf abbricht, und die Wartezeiten nach Sprache und Daten. Das RSSI-Feld geht als 0 hinaus. Die Flags des Masters haben das Daten-Bit, solange `[Private]` von urfd an ist.
+- Keine Proxy-Nachrichten (`PRIN`/`PRCL`), kein Selfcare, keine ACL-Dateien und kein `send_config`; `AllowedIds` und `AllowedIps` der Konfiguration ersetzen die ACLs. XCMP/XNL und unbekannte Opcodes werden verworfen.
+- Daten (`ipsc/IpscData.cpp`; RYSEN verwirft sie) folgen dmrgo und ipsc2mmdvm: die Pakete der Opcodes 0x84 (privat) und 0x83 (an eine Gruppe) mit den Burst-Typen 3, 6, 7 und 8, das Ende-Flag am letzten Block, den der Header ankündigt, das 0x13-Paket, wenn ein Ruf abbricht, und die Wartezeiten nach Sprache und Daten. Das RSSI-Feld geht als 0 hinaus. Die Flags des Masters haben das Daten-Bit, solange `[Private]` von urfd an ist.
 - `Reconfigure` ändert Zulassungslisten, Timeout, Talker-Alias-Schalter und Schlüssel auf einmal; nicht mehr zugelassene Sitzungen werden entfernt. Eine geänderte Master-ID entfernt jede Sitzung (Grund `reconfigured`), damit kein Repeater zwei Master-IDs sieht; die Repeater melden sich neu an. Eine geänderte Zeitschlitz-Regel gilt nur für neue Sitzungen.
 - `Drop` beendet eine Sitzung auf Wunsch des Admins; RYSEN hat keinen solchen Befehl.
 - Colour Code: jede Sitzung lernt den Colour Code des Repeaters aus seinen sauberen Feldern (ein Header oder Terminator setzt den ersten Wert sofort, ein EMB nur, wenn das nächste saubere Feld übereinstimmt; ein Wechsel bei zwei aufeinanderfolgenden Feldern, einmal protokolliert) und sendet darauf; `[IPSC] ColourCode` gilt bis dahin, und `ColourCode<id>` schlägt einen gelernten. RYSEN sendet jedem Repeater Colour Code 1.
@@ -420,9 +442,9 @@ Repeater-Kern (`core/RepeaterDmr.cpp`, `core/RepeaterClient.cpp`, aus urfd-ng `D
 - Der Teil von MMDVMs Task nach dem Empfang (Timeouts von Streams und wartenden Rufen, Link-TGs, TG-Lebensdauer, dynamische Module) ist `TaskDmr()`, das der Task des Hersteller-Protokolls aufruft.
 - Das Einlesen der Listen und Optionen eines Abschnitts (`AllowedIds`, `AllowedIps`, `Repeater<id>`) liegt ohne urfd in `core/RepeaterConfig`, für beide Plugins.
 - Die Schlüssel, die `[IPSC]` und `[Hytera]` teilen, liest `CRepeaterIni` (`core/RepeaterIni`), an einer Stelle für beide Abschnitte.
-- Das eigene Rufzeichen eines Repeaters (`RepeaterCallsignFromVendor`, Hytera RDAC) geht der DMR-ID-Datenbank vor; MMDVM hat nur die Datenbank.
-- `AddRepeater` nimmt dieses Rufzeichen und erneuert es bei jedem Aufruf; ein geändertes Rufzeichen ersetzt den Client (Streams geschlossen, Slots und Info bleiben). Die Herstellerschicht übergibt immer das zuletzt bekannte, denn ein leeres löscht es.
-- `RepeaterCallsign` ist ein Member, mit den eigenen Rufzeichen der Repeater in einer Map unter einem Mutex, da Task-Thread und Admin-Socket sie beide lesen.
+- Ein konfiguriertes Rufzeichen (`Callsign<id>`) und das eigene eines Repeaters (Hytera RDAC), beide geprüft von `RepeaterCallsignFromVendor`, gehen der DMR-ID-Datenbank vor; MMDVM hat nur die Datenbank.
+- `AddRepeater` nimmt das erste der beiden und erneuert es bei jedem Aufruf; ein geändertes Rufzeichen ersetzt den Client (Streams geschlossen, Slots und Info bleiben). Die Herstellerschicht übergibt immer das zuletzt bekannte, denn ein leeres löscht es.
+- `RepeaterCallsign` ist ein Member, mit diesen Rufzeichen der Repeater in einer Map unter einem Mutex, da Task-Thread und Admin-Socket sie beide lesen.
 
 Hytera (`hytera/`, aus RYSEN `hytera_const.py`, `hytera_master.py`, `hytera_proxy.py`, `hytera_rdac_meta.py` und `hytera_voice.py`):
 
@@ -439,7 +461,7 @@ Hytera (`hytera/`, aus RYSEN `hytera_const.py`, `hytera_master.py`, `hytera_prox
 - In RDAC-Schritt 3 geht nichts hinaus, bevor der Master die ID geprüft hat (RYSEN sendet `RDAC_STEP3_REQUEST`, bevor es einen abgelehnten Peer entfernt).
 - Sprache, bevor die Repeater-ID bekannt ist, wird vor der Übersetzung verworfen, damit kein Stream ohne ID öffnet, und einmal je Sitzung protokolliert (RYSEN übersetzt zuerst und warnt einmal je Master).
 - Keine ACL-Prüfungen bei Sprache: urfds Gatekeeper und `BlockProtocols` entscheiden. Ein Einzelruf geht wie bei IPSC an den Kern.
-- Private Daten haben einen eigenen Übersetzer (`hytera/HyteraData.cpp`), damit ein Datenburst Stream, Ruf und Sequenz der Sprache auf dem Slot nicht berührt; Gruppendaten werden verworfen. Ein Header nach Blöcken und eine Pause von 1,6 s beginnen einen neuen Stream, nicht nur eine Präambel. Der erste Burst einer Nachricht an den Repeater geht sofort hinaus, egal von welchem Typ, der Slot ist bis 1,6 s nach dem letzten belegt, und ein Ruf, der vorher beginnt, geht hinter der Nachricht hinaus; RYSEN belegt ihn dauerhaft und verwirft den Header eines solchen Rufs. Ausgehend gibt urfd einer Nachricht eine Stream-ID: RYSENs Zusammenfügen von Streams entfällt. Unbekannte Sprachpakete gehen nur an `Debug`, ohne JSONL-Mitschnittdatei; Wake-up- und Hytera-Sync-Bursts, Duplikate und ein Terminator ohne seinen Stream bleiben still.
+- Daten, private und an eine Gruppe, haben einen eigenen Übersetzer (`hytera/HyteraData.cpp`), damit ein Datenburst Stream, Ruf und Sequenz der Sprache auf dem Slot nicht berührt. Ein Header nach Blöcken und eine Pause von 1,6 s beginnen einen neuen Stream, nicht nur eine Präambel. Der erste Burst einer Nachricht an den Repeater geht sofort hinaus, egal von welchem Typ, der Slot ist bis 1,6 s nach dem letzten belegt, und ein Ruf, der vorher beginnt, geht hinter der Nachricht hinaus; RYSEN belegt ihn dauerhaft und verwirft den Header eines solchen Rufs. Ausgehend gibt urfd einer Nachricht eine Stream-ID: RYSENs Zusammenfügen von Streams entfällt. Unbekannte Sprachpakete gehen nur an `Debug`, ohne JSONL-Mitschnittdatei; Wake-up- und Hytera-Sync-Bursts, Duplikate und ein Terminator ohne seinen Stream bleiben still.
 - Gesprächsgrenze eingehend: ein Sprung der Leitungs-Sequenz um mehr als `INBOUND_SEQ_GAP` (50) Pakete in eine der Richtungen beendet den Ruf auf diesem Slot (RYSEN vergleicht nur auf Gleichheit). Ein Header nach Sprache desselben Rufs oder nach einer solchen Lücke öffnet einen neuen Stream.
 - Late Entry: ein Sprach-Burst ohne den offenen Stream seines Rufs öffnet einen neuen Stream (RYSEN verwirft ihn). Ausgehend gibt es keinen Late Join (urfd hat kein solches Signal): ein Stream ohne seinen Header nimmt den Weg ohne Header.
 - Ausgabe-Lücke: RYSEN beendet nie einen ausgehenden Ruf, der seinen Terminator verloren hat. Nach 1,6 s ohne DMRD auf dem Slot (urfds Stream-Timeout) tastet ein synthetisierter Terminator den Repeater sofort ab, und der Slot des Pacers beginnt neu.
@@ -447,7 +469,7 @@ Hytera (`hytera/`, aus RYSEN `hytera_const.py`, `hytera_master.py`, `hytera_prox
 - Embedded LC ausgehend: Ein Superframe, dessen Burst B kein Embedded LC trägt (urfd lässt jeden zweiten Superframe so, damit MMDVMHost ihn füllt), bekommt in den Bursts B bis E den Voice LC, mit dem EMB des Colour Codes des Repeaters, damit ein spät einsteigendes Funkgerät den Ruf erfährt. Ein Superframe mit einem Embedded LC von urfd (sein Talker Alias, ein GPS-LC) geht unverändert hinaus. RYSEN gibt den Burst unverändert weiter; seine Homebrew-Quellen tragen den LC von MMDVMHost.
 - Pacer: das Argument `jitter_depth` von `enqueue` entfällt (RYSEN nutzt es nur für Late Join). Eine volle Warteschlange verwirft nur Sprachbursts, nie Daten, einen Sprach-Header oder einen Terminator. Daten haben ein eigenes Limit: mehr als 256 Bursts auf einem Slot werden abgelehnt. Es gibt keinen Reactor: `Enqueue` und `Poll` bekommen die Uhrzeit.
 - `Drop` (der Entfernen-Knopf des Admins) und `Reconfigure` (ein Reload: Zulassungslisten, Timeout, Identitäten) haben kein Gegenstück in RYSEN, das seine Konfiguration einmal liest.
-- Das RDAC-Rufzeichen des Repeaters ist sein urfd-Rufzeichen vor der DMR-ID-Datenbank, und der Gatekeeper prüft es.
+- Das RDAC-Rufzeichen des Repeaters ist, wenn `Callsign<id>` kein anderes nennt, sein urfd-Rufzeichen vor der DMR-ID-Datenbank, und der Gatekeeper prüft es.
 - Nicht portierte RYSEN-Tests: die SMS-Tests zu zusammengefügten Streams und zu RYSENs Protokollausgabe (`obp_sms_*`, `hotspot_sms_*`, `trace_skips_voice_hex_and_logs_sms`; die übrigen stehen in `tests/t_hytera_data.cpp` und `tests/t_hytera_master.cpp`), die Late-Join-Tests (`midstream_join_*`, `midstream_join_replaces_stale_queue_and_buffers_three_bursts`), die Proxy-Steuerungs- und Selfcare-Tests, die Isolate- und Explicit-Triple-Tests aus `test_hytera_proxy.py` und die Nur-Gruppen-Sperre von `encode_group`. Aus `voice_without_header_is_dropped` wurde `voice_without_header_opens_late_entry_stream`.
 
 ## Marken

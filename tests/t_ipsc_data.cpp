@@ -1,4 +1,4 @@
-// IPSC private data: packets and bursts of an XPR 8400
+// IPSC data: packets and bursts of an XPR 8400
 //
 // The packets and the DMR bursts they stand for are from ipsc2mmdvm ccc0c69, internal/ipsc/rig_capture_test.go
 // (MIT, Copyright (c) 2025-2026 Jacob McSwain): captures of a Motorola XPR 8400 on colour code 7.
@@ -33,6 +33,12 @@ const char *RESPONSE = "840001e2407412d68812d6870100006bc22080ddd7133445d8f20000
 const char *BLOCK12 = "840001e2407412d68812d6870100006bc260805ed7143445dad20000000007c0000a800a0060b5ffffffffffffff0f341fd70077497f";
 // a preamble, and a block the repeater could not decode (its CRC status bit is set)
 const char *PREAMBLE = "840001e2405712d68712d687010000093420805d4c68706950260000000003c0000a800a0060bd00800412d68712d68733d2007348cd";
+// an unconfirmed message of one rate 3/4 block to talkgroup 9 on TS2, its block with the CRC status bit set, and the
+// two packets behind it
+const char *GROUP_HEADER = "830001e2400412d68700000901000008972080dd0dc177f60fa00000000006c0000a800a006082a400000912d68781009cee00764898";
+const char *GROUP_BLOCK34 = "830001e2400412d687000009010000089760805e0dc277f611800000000008c2000d800a009052474f205445535400000000bd3e6a6c444d0078488b";
+const char *GROUP_BEHIND[] = {"830001e2400412d687000009010000089720805d0dc377f613600000000026c00003800200004883",
+                              "830001e2400412d687000009010000089720805d0dc477f615400000000026c00003800200004897"};
 const char *RAW = "840001e2405512d68812d6870100007f1b40805e31d16224394d0000000008420010804a0090df56803c7bc828850bd5eadf4d860390a50c0078e5a6f28fc6965cf0";
 
 std::array<uint8_t, 33> Burst(const char *hex)
@@ -180,6 +186,37 @@ TEST(ipsc_private_data_to_dmrd)
     }
     const auto c = Tr(d, PREAMBLE);
     CHECK(c && c->dtypeVseq == 3 && c->slot == 2);
+}
+
+TEST(ipsc_group_data_to_dmrd_and_back)
+{
+    CIpscData in(PEER);
+    const auto h = Tr(in, GROUP_HEADER), b = Tr(in, GROUP_BLOCK34);
+    CHECK(h && b);
+    if (!h || !b)
+        return;
+    for (const char *p : GROUP_BEHIND)
+        CHECK(!Tr(in, p));
+    for (const auto *x : {&*h, &*b})
+        CHECK(!x->unit && x->slot == 2 && x->src == RADIO && x->dst == 9 && x->frameType == 2 && x->streamId == h->streamId);
+    CHECK(h->dtypeVseq == 6 && b->dtypeVseq == 8);
+
+    SOutbound o;
+    o.data.HandleOutbound(*h, 10.0);
+    o.data.HandleOutbound(*b, 10.06);
+    o.data.Poll(10.061);
+    CHECK_EQ(o.sent.size(), size_t(2));
+    if (o.sent.size() != 2)
+        return;
+    Bytes block = FromHex(GROUP_BLOCK34);
+    block[31] = 0xC0;
+    CHECK(Fixed(o.sent[0]) == Fixed(FromHex(GROUP_HEADER)));
+    CHECK(Fixed(o.sent[1]) == Fixed(block));
+    // one that breaks off ends as a group call, and a private one behind it is private
+    o.data.HandleOutbound(*h, 20.0);
+    o.data.HandleOutbound(Out(HEADER_BURST, 6, 5), 20.01);
+    o.data.Poll(30.0);
+    CHECK(o.sent.size() >= 5 && o.sent[3][0] == GROUP_DATA && o.sent[3][30] == 0x13 && o.sent[4][0] == PRIVATE_DATA);
 }
 
 TEST(ipsc_data_that_carries_no_burst)

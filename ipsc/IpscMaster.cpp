@@ -123,10 +123,11 @@ void CIpscMaster::Datagram(const uint8_t *p, size_t n, const SAddr &from, Clock 
     case DE_REG_REQ:         OnDeRegReq(p, n, from); break;
     case GROUP_VOICE:        OnVoice(p, n, from, false); break;
     case PRIVATE_VOICE:      OnVoice(p, n, from, true); break;
+    case GROUP_DATA:
     case PRIVATE_DATA:       OnData(p, n, from); break;
     case MASTER_REG_REPLY: case PEER_LIST_REPLY: case MASTER_ALIVE_REPLY: case DE_REG_REPLY:
         break;
-    default:   // group data and unknown opcodes are dropped
+    default:   // unknown opcodes are dropped
         m_Ev.Debug(OpcodeName(opcode) + " from " + AddrText(from) + " len=" + std::to_string(n) + " dropped");
         break;
     }
@@ -299,7 +300,7 @@ void CIpscMaster::OnVoice(const uint8_t *p, size_t n, const SAddr &from, bool pr
     m_Ev.DmrdIn(s, *d);
 }
 
-// deviation from ipsc_master.py, which drops data: private data goes to urfd when that carries it
+// deviation from ipsc_master.py, which drops data: it goes to urfd when that carries it
 void CIpscMaster::OnData(const uint8_t *p, size_t n, const SAddr &from)
 {
     if (n >= GV_MIN_LEN)

@@ -108,3 +108,26 @@ TEST(callsign_from_vendor)
     for (const char *wrong : {"N0CALL", "N0ABCD", "123ABC", "Q0APAXXX", "RPT", "", "Q0 APA", "Q0-APA"})
         CHECK(!RepeaterCallsignFromVendor(wrong).has_value());
 }
+
+TEST(repeater_callsign_configured)
+{
+    std::map<uint32_t, std::string> byId;
+    std::string error;
+    CHECK(AddRepeaterCallsign(byId, "123456", " n0cal ", error));
+    CHECK(AddRepeaterCallsign(byId, "4294967295", "Q0APA", error));
+    CHECK(byId.size() == 2 && byId.at(123456) == "N0CAL" && byId.at(4294967295u) == "Q0APA");
+    // no callsign: four letters behind the digit, too long, no digit, digits first, other characters
+    for (const char *v : {"", "N0CALL", "N0CALABC", "NOCAL", "123AB", "N0-CA", "N0CAL A", "Q0"})
+    {
+        CHECK(!AddRepeaterCallsign(byId, "123457", v, error));
+        CHECK(error.find("Callsign123457: ") == 0 && error.find("is no callsign") != std::string::npos);
+    }
+    for (const char *id : {"", "0", "x", "-1", "4294967296", "123457,123457"})
+    {
+        CHECK(!AddRepeaterCallsign(byId, id, "N0CAL", error));
+        CHECK(error.find("Callsign<id>") != std::string::npos);
+    }
+    CHECK(!AddRepeaterCallsign(byId, "0123456", "Q0APB", error));
+    CHECK(error.find("repeater 123456 has a callsign already") != std::string::npos);
+    CHECK(byId.size() == 2 && byId.at(123456) == "N0CAL");
+}

@@ -7,8 +7,8 @@ import threading
 import time
 
 from base import Admin, last_heard_list
-from clients.dmr import data_message, data_response, load_dmrid, slot_burst, to_bits
-from clients.dmr_text import Radio, motorola, standard
+from clients.dmr import DT_RATE_12, data_message, data_response, load_dmrid, parse_data_burst, slot_burst, to_bits
+from clients.dmr_text import Radio, hdap, motorola, read_group, standard, to_group, udp
 
 NAMES = {i: cs for i, (cs, _) in load_dmrid().items()}
 PCS = 3     # FLCO of a unit to unit voice call
@@ -356,6 +356,90 @@ def messages(host, rep, name, hotspot, other):
             h.stop_capture()
         assert not other.data_packets(1) and not other.data_packets(2)
         w.messages((X, HOTSPOT, name, "MMDVM", ", data, 4 blocks, delivered"), (HOTSPOT, X, "MMDVM", name, ", data, 5 blocks, delivered"))
+
+
+def group_texts(host, rep, name, hotspot, other, *more):
+    """A text to a talkgroup from the repeater and one from a hotspot reach whoever else is on the module, on its
+    own slot and talkgroup; other data to a talkgroup goes nowhere. hotspot is on module A (the repeater's TS1),
+    other on none of the repeater's; more: repeaters of any kind with TS1=9001"""
+    stations = [hotspot, other, rep, *more]
+
+    def clear():
+        time.sleep(HANG + 0.5)      # the slots are free
+        for s in stations:
+            s.raw_rx = s.data = []
+
+    def packets(s):
+        return {ts: s.data_packets(ts) for ts in (1, 2)}
+
+    def assert_got(src, port, *receivers):
+        """each (station, slot, talkgroup) has the text, and nobody else anything"""
+        end = time.monotonic() + 10
+        while receivers and time.monotonic() < end and not all(packets(s)[ts] for s, ts, _ in receivers):
+            time.sleep(0.2)
+        time.sleep(1.5)
+        for s, ts, tg in receivers:
+            got = packets(s)
+            assert read_group(got[ts]) == {"src": src, "tg": tg, "port": port, "text": TEXT}
+            assert not got[3 - ts], got
+        for s in stations:
+            assert any(s is r[0] for r in receivers) or packets(s) == {1: [], 2: []}, packets(s)
+
+    with Watch(host) as w:
+        for h in (hotspot, other):
+            h.start_capture()
+        for port in (4007, 5016):
+            clear()
+            rep.send_data(X, 9001, 1, to_group(X, 9001, TEXT, port), private=False)
+            assert_got(X, port, (hotspot, 2, hotspot.tg), *((m, 1, 9001) for m in more))
+            clear()
+            hotspot.send_data(hotspot.tg, to_group(HOTSPOT, hotspot.tg, TEXT, port), private=False)
+            assert_got(HOTSPOT, port, *((r, 1, 9001) for r in (rep, *more)))
+        # Hytera's own format stays that: opcode B1, a text to a group
+        clear()
+        text = TEXT.encode("utf-16-le")
+        rep.send_data(X, 9001, 1, data_message(X, 9001, udp(X, 9001, 4200, hdap(0xB1, X, 9001, 1, text), 4100, net=225, snet=10), group=True), private=False)
+        time.sleep(3.0)
+        for s, ts in ((hotspot, 2), *((m, 1) for m in more)):
+            user = b"".join(parse_data_burst(g["burst"])[0] for g in s.data_packets(ts) if g["dt"] == DT_RATE_12)[28:]
+            assert (user[0], user[2], user[17:17 + len(text)]) == (9, 0xB1, text), user.hex()
+        assert packets(rep) == {1: [], 2: []}
+        # the other timeslot, module B
+        clear()
+        rep.send_data(X, 9002, 2, to_group(X, 9002, TEXT), private=False)
+        assert_got(X, 4007, *((m, 2, 9002) for m in more))
+        clear()
+        rep.send_data(X, 9001, 1, data_message(X, 9001, udp(X, 9001, 4001, b"\x0d\0" + TEXT.encode(), net=225, snet=12), group=True), private=False)
+        assert_got(X, 4001)
+        for h in (hotspot, other):
+            h.stop_capture()
+        log = w.log()
+    lines = [x for x in log if "Group message" in x]
+    assert [x.rsplit(" ", 1)[-1] for x in lines] == ["taken"] * 6 + ["text"] and "not a text" in lines[-1], lines
+    assert [name in x for x in lines] == [True, False, True, False, True, True, True], lines
+    assert not [x for x in log if TEXT in x or "did not reach" in x], log
+
+
+def configured_callsign(reload, section, rid, row, log):
+    """Callsign<id> with a reload: it comes before every other callsign, one that urfd does not take is refused, and
+    without the line the repeater has its former one again. All in one session. row(): the repeater's line of the
+    admin socket; log(): urfd-a's log"""
+    before, since = row()["callsign"], row()["since"]
+
+    def line(value):
+        assert reload(f"[{section}]\nCallsign{rid} = {value}\n"), "urfd-a was not reloaded"
+        time.sleep(1.0)
+        r = row()
+        assert abs(r["since"] - since) <= 1, r
+        return r["callsign"]
+    try:
+        assert line("q0apd") == "Q0APD" != before
+        n = len(log().splitlines())
+        assert line("N0CALL") == "Q0APD"
+        assert [x for x in log().splitlines()[n:] if f"[{section}] Callsign{rid}: N0CALL is no callsign" in x]
+    finally:
+        after = line("-")
+    assert after == before
 
 
 def messages_both_slots(host, rep, name, hotspot, hotspot2):
