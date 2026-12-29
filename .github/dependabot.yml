@@ -1,0 +1,11 @@
+# Updates of the GitHub Actions the workflows use, as pull requests once a
+# month; they pass the same required checks as any other change.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]

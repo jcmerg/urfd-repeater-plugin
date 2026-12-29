@@ -1,0 +1,60 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "37 5 * * 3"      # weekly, against the urfd-ng main of the day
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # both plugins against urfd-ng's main, with -Werror as the Makefile builds
+  build:
+    name: build (${{ matrix.cxx }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        cxx: [g++, clang++]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          repository: jcmerg/urfd-ng
+          path: urfd-ng
+      - name: Packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends build-essential clang pkg-config \
+            nlohmann-json3-dev libssl-dev libcurl4-gnutls-dev libwebsockets-dev libopus-dev
+      - name: Build
+        run: |
+          cp urfd-ng/config/urfd.mk urfd-ng/reflector/urfd.mk
+          make -j"$(nproc)" URFD=urfd-ng/reflector DHT=false CXX=${{ matrix.cxx }}
+
+  # the host tests of the protocol code, also under the sanitizers
+  check:
+    name: check (${{ matrix.name }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: plain, flags: "" }
+          - { name: "address,undefined", flags: "-g -fsanitize=address,undefined -fno-omit-frame-pointer" }
+    steps:
+      - uses: actions/checkout@v7
+      - name: Packages
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends build-essential pkg-config libssl-dev
+      - name: make check
+        env:
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: |
+          make check CHECK_CFLAGS="${{ matrix.flags }} $(pkg-config --cflags libcrypto)" \
+            CHECK_LIBS="${{ matrix.flags }} $(pkg-config --libs libcrypto)"
