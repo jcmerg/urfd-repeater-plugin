@@ -981,6 +981,16 @@ def test_private_messages_m17():
     private.texts_with_m17(HOST, rpt(), "Hytera")
 
 
+def test_services_and_positions():
+    private.services_and_positions(HOST, rpt(), "Hytera", reload_urfd)
+
+
+def test_access():
+    p = rpt()
+    with hotspot(HOTSPOT, "A") as a, hotspot(HOTSPOT2, "B") as b:
+        private.access(HOST, p, reload_urfd, a, b, [SILENCE72] * 60)
+
+
 def test_private_message_to_ipsc_repeater():
     """X at the Hytera repeater and a radio at a Motorola one write to each other, every preamble goes along"""
     x, y = private.X, HOTSPOT2

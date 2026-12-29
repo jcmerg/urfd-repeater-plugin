@@ -366,6 +366,7 @@ void CRepeaterDmrProtocol::OnDvHeaderPacketIn(std::unique_ptr<CDvHeaderPacket> &
 			bool closedTarget = false;	// the dialled module is closed to the plugin
 			bool slotsChanged = false;	// a dynamic module linked or dropped
 			const auto &cs = client->GetCallsign();
+			auto may = CAccess::EAnswer::yes;
 
 			if ( cmd == CMD_UNLINK )
 			{
@@ -385,6 +386,13 @@ void CRepeaterDmrProtocol::OnDvHeaderPacketIn(std::unique_ptr<CDvHeaderPacket> &
 				// does not go out on the slot's module instead
 				closedTarget = true;
 				g_Reflector.MayLinkModule(targetMod, GetProtocolType());	// logs the refusal
+			}
+			else if ( targetMod != ' ' && g_Reflector.IsValidModule(targetMod) && CAccess::EAnswer::yes != (may = g_Access.MayListen(cs, GetProtocolType(), targetMod, Ip, true, mmdvm)) )
+			{
+				// the same for one the repeater may not listen on ([Access])
+				closedTarget = true;
+				if ( CAccess::IsUndecided(may) )
+					client->DropStream(Header->GetStreamId());
 			}
 			else if ( targetMod != ' ' )
 			{

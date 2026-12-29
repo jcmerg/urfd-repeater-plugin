@@ -81,7 +81,7 @@ class Watch(threading.Thread):
         want = []
         for src, dst, a, b in calls:
             head = rf"Private call P\d+ {a} -> {b} from {self.name_of(src)} to {self.name_of(dst)} "
-            want += [head + r"started, transcoded$", head + r"ended after \d+ s$"]
+            want += [head + r"started, (through tcd, level only|transcoded \w+ to \w+)$", head + r"ended after \d+ s$"]
         rest = list(lines)
         for w in want:
             hit = [x for x in rest if re.match(w, x)]
@@ -307,7 +307,7 @@ def cut_when_gone(host, rep, name, hotspot, frames, leave):
         time.sleep(1.0)
         streams = hotspot.stop_capture().streams
         lines = w.lines()
-    want = ("started, transcoded", "cut: the repeater is gone", "ended after 1 s")
+    want = ("started, through tcd, level only", "cut: the repeater is gone", "ended after 1 s")
     assert len(lines) == 3 and all(x.endswith(e) for x, e in zip(lines, want)), lines
     assert len(streams) == 1 and streams[0].ended and 0 < len(streams[0].frames) < len(frames), streams
 
@@ -459,8 +459,8 @@ class RadioAt:
     def data_packets(self, slot):
         return self.rep.data_packets(slot)
 
-    def send_data(self, dst, bursts, slot):
-        self.rep.send_data(self.dmrid, dst, slot, bursts)
+    def send_data(self, dst, bursts, slot, src=None):
+        self.rep.send_data(src or self.dmrid, dst, slot, bursts)
 
 
 def texts_with_m17(host, rep, name):
@@ -495,3 +495,99 @@ def texts_with_m17(host, rep, name):
                        (NAMES[GRACE], X, "M17", name, n + ", the radio confirmed it"))
     finally:
         grace.disconnect()
+
+
+# ------------------------------------------------------------------ programs of the operator, [APRS] and [Access]
+
+SERVICE, TOKEN = 9990100, "e2e-repeater-0123456789"
+SERVICES = f"""[Service.texts]
+Token = {TOKEN}
+Allow = text
+Numbers = {SERVICE}
+"""
+
+
+def services_and_positions(host, rep, name, reload):
+    """X writes to a program and gets its answer, each confirmed. Then the radio registers at the number of [APRS],
+    is asked for its position and sends it: it is on APRS-IS, and a text gets the settings"""
+    import socket
+    import sys
+    sys.path += ["/e2e/tools", "/e2e/tests"]
+    from clients.service import ServiceClient
+    from fake_aprsis import FakeAprsIs
+    from test_aprs import ACK, NUMBER, PLACE_APRS, REGISTER, DataRadio, report, start_request
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.connect((host, 9))
+        here = s.getsockname()[0]
+    heard(rep, (X, 1))
+    aprsis = FakeAprsIs().start()
+    try:
+        assert reload(SERVICES + f"[APRS]\nEnable = true\nCallsign = N0CALL-10\nPasscode = 13023\nServer = {here}:14580\n"
+                      f"Modules = A\nPrecisionA = 0\nNumbers = {NUMBER}\n"), "urfd-a was not reloaded"
+        assert aprsis.wait_for(lambda l: l.startswith("user "), 10)
+        with ServiceClient(host, "texts", TOKEN) as s, Watch(host) as w:
+            radio = Radio(RadioAt(rep, X), SERVICE, 1)
+            radio.write(TEXT, motorola, preambles=3)
+            m = s.wait("text")
+            assert m and (m["text"], m["to"], m["from"]["id"], m["from"]["via"], m["from"]["auth"]) == (TEXT, SERVICE, X, name, "none"), m
+            p = radio.wait()
+            assert p and p["response"] == ACK, p
+            ack = radio.wait()
+            assert ack and ack.get("tms_ack"), ack
+            radio.respond(ack)
+            s.send({"type": "send_text", "ref": 1, "from": SERVICE, "to": X, "text": "yes"})
+            p = radio.wait(15)
+            assert p and p["text"].strip() == "yes", p
+            radio.respond(p)
+            radio.ack_text(p)
+            r = s.wait("text_result", 15, ref=1)
+            assert r and r["result"] == "confirmed", r
+            time.sleep(HANG)
+            rep.clear()
+            data = DataRadio(RadioAt(rep, X))
+            data.slot = 1
+            assert data.data(4005, REGISTER) == ACK
+            data.expects((4005, bytes.fromhex("0002bf01")), (4001, start_request(300)))
+            mark = len(aprsis.lines())
+            assert data.data(4001, report()) == ACK
+            line = aprsis.wait_for(lambda l: PLACE_APRS in l, 5, mark)
+            assert line and line.startswith(NAMES[X]), aprsis.lines()
+            data.write("APRS", motorola, preambles=3)
+            data.serve(lambda: data.heard)
+            assert data.heard and data.heard[0][1].startswith("APRS on, every 5 min"), data.heard
+            w.hidden({X})
+    finally:
+        reload("[APRS]\nEnable = false\n")
+        aprsis.stop()
+        time.sleep(HANG)
+
+
+def access(host, rep, reload, hotspot, other, frames):
+    """[Access] listen = no for the repeater on module A, a static TG: it hears nothing of A and still B, and its
+    radios do not get onto A. talk = no for a radio: only the others talk. Without the rules all of it is as before"""
+    def reaches(what):
+        """(TG9001 to the repeater, TG9002 to it, X on TS1 to the hotspot, Y on TS1 to it)"""
+        time.sleep(HOLD)
+        rep.clear()
+        together(lambda: hotspot.send_frames(frames, tg=9001), lambda: other.send_frames(frames, tg=9002))
+        got = {c.dst for c in rep.calls_received(timeout=6)}
+        out = [9001 in got, 9002 in got]
+        for radio in (X, Y):
+            time.sleep(HANG)
+            hotspot.start_capture()
+            rep.send_call(radio, 9001, 1, frames)
+            time.sleep(HOLD)
+            out.append(bool(hotspot.stop_capture().streams))
+        assert out == what, (out, what)
+
+    who = rep.peer_id if hasattr(rep, "peer_id") else rep.repeater_id
+    try:
+        assert reload(f"[Access]\nDefault = allow\nRule1 = {who}; modules=A; listen=no\n"), "urfd-a was not reloaded"
+        time.sleep(1.0)
+        reaches([False, True, False, False])
+        assert reload(f"[Access]\nRule1 = {X}; talk=no\n"), "urfd-a was not reloaded"
+        time.sleep(1.0)
+        reaches([True, True, False, True])
+    finally:
+        reload("[Access]\nRule1 = -\n")
+        time.sleep(1.0)

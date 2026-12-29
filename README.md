@@ -16,7 +16,7 @@ module, a slot carries the modules of its static TGs and the one it keyed up on
 last. Either plugin runs alone, or both side by side; each is built in a
 namespace of its own.
 
-**Requirement**: urfd-ng 4.49.1 or later. The plugin fits only the urfd it was
+**Requirement**: urfd-ng 4.50.1 or later. The plugin fits only the urfd it was
 built against (version, build options and class layouts are checked at load
 time), so rebuild it with every urfd update.
 
@@ -277,6 +277,23 @@ switches them off alone.
   of a preamble. Nobody can read such a message from a radio there; one in
   Motorola's text format or in the UDP format of the DMR standard is not affected.
 
+The numbers of urfd's services (`[Service.<id>]`) and of `[APRS]` (`Numbers`) are
+reached from a repeater as well:
+
+- A radio writes to a service and calls it, and gets its texts and calls. The
+  service sees the station with `"auth":"none"`: a repeater does not check who
+  its radios are.
+- A radio's registration (ARS) and position (LRRP) as data to a number of
+  `[APRS]` go to aprs.fi, urfd acknowledges them and asks for the next ones, and
+  the text commands (`APRS`, `APRS OFF` …) work.
+- At a Hytera repeater only what it hands on as private data over its DMR port
+  counts. Its own registration and GPS services (RRS, GPS) are not offered: what
+  a repeater keeps for them does not reach urfd.
+
+urfd's `[Access]` counts for a repeater as for a hotspot: a module its callsign
+or ID may not listen on is on neither slot, also when it is one of its static
+TGs, and what its radios may talk on goes by their own IDs.
+
 ## Admin
 
 - **Admin page**: the section "IPSC repeaters" lists the registered repeaters
@@ -304,10 +321,10 @@ switches them off alone.
 
 ## Not supported
 
-- Data to a group, and data that is no private message to a station (GPS data to
-  a server's ID, say): it is dropped. A radio's
-  position in the embedded LC of its voice (GPS Info LC) does reach urfd: last
-  heard and, with urfd's `[APRS]` upload, aprs.fi.
+- Data to a group, and positions as data to an ID that is no number of urfd's
+  `[APRS]`: urfd does not read them. A radio's position in the embedded LC of its
+  voice (GPS Info LC) reaches urfd in any case: last heard and, with urfd's
+  `[APRS]` upload, aprs.fi.
 - XCMP/XNL, traffic between the repeaters (they see only the master), IPv6.
 
 ## Origins
