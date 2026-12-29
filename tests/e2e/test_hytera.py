@@ -1009,7 +1009,7 @@ def test_private_message_to_ipsc_repeater():
             m.send_data(y, x, 2, back)
             time.sleep(HOLD)
             private.assert_message(p.data_packets(1), y, x, back, paced=True)
-            w.messages((x, y, "Hytera", "IPSC", ", 5 blocks, delivered"), (y, x, "IPSC", "Hytera", ", 4 blocks, delivered"))
+            w.messages((x, y, "Hytera", "IPSC", ", data, 5 blocks, delivered"), (y, x, "IPSC", "Hytera", ", data, 4 blocks, delivered"))
     finally:
         m.deregister()
         m.close()

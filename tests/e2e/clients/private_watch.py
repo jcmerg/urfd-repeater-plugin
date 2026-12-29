@@ -355,7 +355,7 @@ def messages(host, rep, name, hotspot, other):
         for h in (hotspot, other):
             h.stop_capture()
         assert not other.data_packets(1) and not other.data_packets(2)
-        w.messages((X, HOTSPOT, name, "MMDVM", ", 4 blocks, delivered"), (HOTSPOT, X, "MMDVM", name, ", 5 blocks, delivered"))
+        w.messages((X, HOTSPOT, name, "MMDVM", ", data, 4 blocks, delivered"), (HOTSPOT, X, "MMDVM", name, ", data, 5 blocks, delivered"))
 
 
 def messages_both_slots(host, rep, name, hotspot, hotspot2):
@@ -369,7 +369,7 @@ def messages_both_slots(host, rep, name, hotspot, hotspot2):
         assert_message(rep.data_packets(1), HOTSPOT, X, a, paced=True)
         assert_message(rep.data_packets(2), HOTSPOT2, Y, b, paced=True)
         lines = w.lines()
-        assert len(lines) == 2 and all(re.search(r", (12|8) blocks, delivered$", x) for x in lines), lines
+        assert len(lines) == 2 and all(re.search(r", data, (12|8) blocks, delivered$", x) for x in lines), lines
     time.sleep(HANG)
     rep.clear()
     with Watch(host) as w:
@@ -377,7 +377,7 @@ def messages_both_slots(host, rep, name, hotspot, hotspot2):
         rep.send_data(Y, X, 2, c)
         time.sleep(HOLD)
         assert_message(rep.data_packets(1), Y, X, c, paced=True)
-        w.messages((Y, X, name, name, ", 6 blocks, delivered"))
+        w.messages((Y, X, name, name, ", data, 6 blocks, delivered"))
     time.sleep(HANG)
     with Watch(host) as w:
         hotspot.send_data(X, message(HOTSPOT, X, 3, "1"))
