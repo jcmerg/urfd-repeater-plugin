@@ -476,8 +476,8 @@ void CHyteraMaster::OnMedia(SHyteraSession &s, const uint8_t *p, size_t n, const
     }
     LearnColourCode(s, p, n);
     auto t = s.voice->Translate(p, n);
-    // deviation from hytera_master.py: data has its own translator; group data is dropped
-    const bool data = t.drop == CHyteraVoice::EDrop::DATA && *MediaCallType(p, n) == CALL_PRIVATE;
+    // deviation from hytera_master.py: data has its own translator
+    const bool data = t.drop == CHyteraVoice::EDrop::DATA;
     if (data)
     {
         t.dmrd = s.data.Translate(p, n, s.peerId, now);
@@ -547,7 +547,7 @@ void CHyteraMaster::MediaDropped(CHyteraVoice::EDrop why, const uint8_t *p, size
     {
     case EDrop::DATA:
     {
-        // deviation from hytera_voice.py: group data, and private data that urfd does not carry
+        // deviation from hytera_voice.py: data that urfd does not carry
         const auto ids = MediaRadioIds(p, n);
         m_Ev.Debug("data dropped: slot " + SlotTypeText(p, n) + " " + TimeslotText(p, n) + " " +
                    (ids ? std::to_string(ids->first) + " -> " + std::to_string(ids->second) : std::string("-")) +

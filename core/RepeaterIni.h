@@ -26,10 +26,10 @@ public:
 	// KeepaliveTimeout 60, TalkerAlias true, DynamicTimeout as [MMDVM], Debug false
 	void SetDefaults(CConfigure &cfg);
 	// AllowedIds, AllowedIps, KeepaliveTimeout, TalkerAlias, DynamicTimeout, FallbackDmrId,
-	// BlockProtocols, Debug, TGs, TG<n>, Repeater<id>; true: the key was one of them
+	// BlockProtocols, Debug, TGs, TG<n>, Repeater<id>, Callsign<id>; true: the key was one of them
 	// (error set on a bad value, which is logged)
 	bool Key(CConfigure &cfg, const std::string &key, const std::string &value, bool &error);
-	// TGs = auto, then writes TG<n> and Repeater<id>; true on an error
+	// TGs = auto, then writes TG<n>, Repeater<id> and Callsign<id>; true on an error
 	bool Finish(CConfigure &cfg);
 	// when <prefix>Enable is set: the allow lists, the bad TG lines and the repeaters'
 	// static TGs, which must be in the TG map; true on an error
@@ -40,6 +40,7 @@ private:
 	std::string m_AutoTGs;	// TGs = auto[,TS1|TS2]
 	std::map<uint32_t, std::string> m_TGs;	// TG<n> = <Module>[,TS<1|2>]
 	std::map<uint32_t, std::string> m_Repeaters;	// Repeater<id> = TS1=..;TS2=..
+	std::map<uint32_t, std::string> m_Callsigns;	// Callsign<id>
 	std::vector<std::string> m_BadTGs;	// checked when the protocol is on
 };
 

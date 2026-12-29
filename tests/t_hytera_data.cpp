@@ -1,4 +1,4 @@
-// Hytera private data: captured SMS of an RD985 <-> DMRD
+// Hytera data: captured SMS of an RD985 <-> DMRD
 //
 // After the SMS tests of RYSEN tests/test_hytera_inbound.py (RYSEN 4af599c, GPLv3),
 // Copyright (C) 2026 Shane Daley, M0VUB <shane@freestar.network>
@@ -106,6 +106,8 @@ TEST(hytera_sms_keeps_its_captured_form)
         }
         SDmrd again = in.at(0);
         again.streamId++;
-        CHECK_EQ(int(d.Encode(again, 5).at(MEDIA_SEQUENCE_OFFSET)), 0);
+        again.unit = false;     // to a group
+        const Bytes out = d.Encode(again, 5);
+        CHECK(out.at(MEDIA_SEQUENCE_OFFSET) == 0 && out.at(MEDIA_CALL_TYPE_OFFSET) == CALL_GROUP);
     }
 }

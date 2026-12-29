@@ -1,5 +1,5 @@
-// The callsign of a repeater: its own one (Hytera RDAC), else one for an ID that is
-// not in the DMR ID database
+// The callsign of a repeater: a configured one, its own one (Hytera RDAC), else one for an
+// ID that is not in the DMR ID database
 //
 // Copyright (C) 2026 Jens-Christian Merg (DL4JC)
 // Licensed under the GNU General Public License v3 or later
@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <set>
 
 #include "core/RepeaterConfig.h"
 
@@ -51,6 +52,32 @@ std::optional<std::string> RepeaterCallsignFromVendor(const std::string &text)
     if (last == std::string::npos || cs.size() - 1 - last > 3)
         return std::nullopt;
     return cs;
+}
+
+bool AddRepeaterCallsign(std::map<uint32_t, std::string> &byId, const std::string &idText, const std::string &value,
+                         std::string &error)
+{
+    std::set<uint32_t> ids;
+    std::string bad;
+    if (!AllDigits(Trim(idText)) || !ParseIdList(idText, ids, bad))
+    {
+        error = "Callsign" + idText + ": a repeater's callsign is Callsign<id> with its DMR ID, 1 to 4294967295";
+        return false;
+    }
+    const uint32_t id = *ids.begin();
+    const auto cs = RepeaterCallsignFromVendor(value);
+    if (!cs)
+    {
+        error = "Callsign" + idText + ": " + value + " is no callsign: 3 to 7 letters and digits, not three digits "
+                "first, at most 3 letters after the last digit";
+        return false;
+    }
+    if (!byId.emplace(id, *cs).second)
+    {
+        error = "Callsign" + idText + ": repeater " + std::to_string(id) + " has a callsign already";
+        return false;
+    }
+    return true;
 }
 
 RPT_NS_END

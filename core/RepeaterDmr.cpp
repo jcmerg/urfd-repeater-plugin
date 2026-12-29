@@ -40,6 +40,7 @@
 #include "core/RepeaterCallsign.h"
 #include "core/DataBurst.h"
 #include "core/RepeaterDmr.h"
+#include "core/RepeaterHost.h"
 
 RPT_NS_BEGIN
 
@@ -108,6 +109,8 @@ void CRepeaterDmrProtocol::TaskDmr(void)
 	CheckPendingCalls();
 	CheckPrivate();
 	FlushPrivate();
+	for ( auto it = m_GroupTextsOut.begin(); it != m_GroupTextsOut.end(); )
+		it = IsDataWaiting(it->first) ? std::next(it) : m_GroupTextsOut.erase(it);
 	// the TGs booked for the MMDVMClient links, every second
 	if ( m_LinkTGsTime.time() >= 1.0 )
 	{
@@ -201,21 +204,21 @@ std::shared_ptr<CRepeaterClient> CRepeaterDmrProtocol::FindRepeater(CClients *cl
 
 CCallsign CRepeaterDmrProtocol::RepeaterCallsign(uint32_t rptrId) const
 {
-	std::string vendor;
+	std::string own;
 	{
-		std::lock_guard<std::mutex> lock(m_VendorMutex);
-		const auto it = m_VendorCallsigns.find(rptrId);
-		if ( it != m_VendorCallsigns.end() )
-			vendor = it->second;
+		std::lock_guard<std::mutex> lock(m_OwnMutex);
+		const auto it = m_OwnCallsigns.find(rptrId);
+		if ( it != m_OwnCallsigns.end() )
+			own = it->second;
 	}
-	return CallsignFor(rptrId, vendor);
+	return CallsignFor(rptrId, own);
 }
 
-CCallsign CRepeaterDmrProtocol::CallsignFor(uint32_t rptrId, const std::string &vendorCallsign)
+CCallsign CRepeaterDmrProtocol::CallsignFor(uint32_t rptrId, const std::string &ownCallsign)
 {
-	// deviation from DMRMMDVMProtocol.cpp: the repeater's own callsign (Hytera RDAC)
+	// deviation from DMRMMDVMProtocol.cpp: the configured callsign or the repeater's own (Hytera RDAC)
 	// comes first, as long as urfd takes it as it is
-	if ( const auto own = RepeaterCallsignFromVendor(vendorCallsign) )
+	if ( const auto own = RepeaterCallsignFromVendor(ownCallsign) )
 	{
 		CCallsign cs;
 		cs.SetCallsign(*own, false);
@@ -242,20 +245,22 @@ CCallsign CRepeaterDmrProtocol::CallsignFor(uint32_t rptrId, const std::string &
 // deviation from DMRMMDVMProtocol.cpp: the login (RPTL/RPTK, auth) and the
 // options (RPTO) of a hotspot are the vendor layer's; what they do to urfd,
 // the gatekeeper, the client (a stale one at another address replaced, its
-// slots kept) and its static TGs, is done here. The repeater's own callsign is
-// taken on every call; a client whose callsign changes is replaced as well
+// slots kept) and its static TGs, is done here. The configured callsign and the
+// repeater's own are taken on every call; a client whose callsign changes is replaced as well
 std::shared_ptr<CRepeaterClient> CRepeaterDmrProtocol::AddRepeater(uint32_t rptrId, const CIp &Ip, const std::string &statics, const std::string &vendorCallsign)
 {
-	const CCallsign Callsign = CallsignFor(rptrId, vendorCallsign);
+	const std::string configured = ConfigString(m_Prefix + "Callsign" + std::to_string(rptrId));
+	const std::string own = configured.empty() ? vendorCallsign : configured;
+	const CCallsign Callsign = CallsignFor(rptrId, own);
 	if ( !g_GateKeeper.MayLink(Callsign, Ip, GetProtocolType()) )
 		return nullptr;
 	{
 		// what RepeaterCallsign gives from now on, for the client below and the headers
-		std::lock_guard<std::mutex> lock(m_VendorMutex);
-		if ( vendorCallsign.empty() )
-			m_VendorCallsigns.erase(rptrId);
+		std::lock_guard<std::mutex> lock(m_OwnMutex);
+		if ( own.empty() )
+			m_OwnCallsigns.erase(rptrId);
 		else
-			m_VendorCallsigns[rptrId] = vendorCallsign;
+			m_OwnCallsigns[rptrId] = own;
 	}
 
 	// a talking client is a master and can't be removed: end its stream first
@@ -307,8 +312,8 @@ std::shared_ptr<CRepeaterClient> CRepeaterDmrProtocol::AddRepeater(uint32_t rptr
 void CRepeaterDmrProtocol::RemoveRepeater(uint32_t rptrId)
 {
 	{
-		std::lock_guard<std::mutex> lock(m_VendorMutex);
-		m_VendorCallsigns.erase(rptrId);
+		std::lock_guard<std::mutex> lock(m_OwnMutex);
+		m_OwnCallsigns.erase(rptrId);
 	}
 	const auto gone = FindRepeater(g_Reflector.GetClients(), rptrId);
 	g_Reflector.ReleaseClients();
@@ -572,6 +577,8 @@ void CRepeaterDmrProtocol::SendPrivate(CBuffer &dmrd, CClient &client)
 		return;
 	}
 	d.rptr = static_cast<CRepeaterClient &>(client).GetRptrId();
+	if ( data && !d.unit )
+		m_GroupTextsOut[d.streamId] = { d.rptr, d.dst };
 	// without a talker alias every superframe has the voice LC: the vendor layers put it
 	// where bursts B to E have none (bits 116 to 147)
 	if ( !m_TalkerAlias && d.frameType == DMRMMDVM_FRAMETYPE_VOICE )
@@ -586,7 +593,34 @@ void CRepeaterDmrProtocol::SendPrivate(CBuffer &dmrd, CClient &client)
 // a stream ID is in the DMRD as urfd has it in memory, SDmrd has it in network order
 void CRepeaterDmrProtocol::CutPrivateMessage(uint32_t streamId, const char *why)
 {
+	// urfd does not follow a text to a talkgroup: its line is written here
+	if ( const auto it = m_GroupTextsOut.find(streamId); it != m_GroupTextsOut.end() )
+	{
+		std::cout << m_Name << ": a text to TG" << it->second.second << " did not reach repeater " << it->second.first << ": " << why << std::endl;
+		m_GroupTextsOut.erase(it);
+		return;
+	}
 	CutPrivateCall(htonl(streamId), why);
+}
+
+// as DMRMMDVMProtocol.cpp: a text goes to the module a call to its talkgroup goes to, when the
+// repeater is on it. It links none
+char CRepeaterDmrProtocol::GroupTextModule(const CClient &client, uint8_t slot, uint32_t tg) const
+{
+	if ( tg == 4000 )
+		return ' ';
+	const auto &rpt = static_cast<const CDmrmmdvmClient &>(client);
+	char mod = CallTGToModule(tg);
+	if ( mod == ' ' )
+		mod = SlotActiveModule(&rpt, slot);
+	return (mod != ' ' && rpt.SlotOfModule(mod)) ? mod : ' ';
+}
+
+uint32_t CRepeaterDmrProtocol::GroupTextTG(const CClient &client, char module, uint8_t &slot) const
+{
+	const auto &rpt = static_cast<const CDmrmmdvmClient &>(client);
+	slot = rpt.SlotOfModule(module);
+	return slot ? GetClientTGForModule(&rpt, module, slot) : 0;
 }
 
 bool CRepeaterDmrProtocol::IsMessageWaiting(uint32_t wireId) const

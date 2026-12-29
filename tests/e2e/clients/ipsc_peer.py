@@ -17,7 +17,7 @@ What it adds (fake_ipsc_peer.py sends zeroed bursts and only prints what it rece
 - a talker alias in the embedded LC of every other superframe (as MMDVMHost sends it), and
   further LCs given there in turn with it (a GPS Info LC);
 - private calls (PRIVATE_VOICE);
-- private data (PRIVATE_DATA), both ways, with the layout that the captures of an XPR 8400 have in
+- data (PRIVATE_DATA, GROUP_DATA), both ways, with the layout that the captures of an XPR 8400 have in
   ipsc2mmdvm ccc0c69 internal/ipsc/rig_capture_test.go (MIT, Copyright (c) 2025-2026 Jacob McSwain);
 - a receive thread that collects the calls the master sends (Call: source, destination, slot,
   header, terminator, AMBE frames, arrival times, the talker alias of the embedded LC);
@@ -47,6 +47,7 @@ from clients.dmr_text import trellis_decode
 # opcodes (ipsc/const.py of ipsc2hbp)
 GROUP_VOICE = 0x80
 PRIVATE_VOICE = 0x81
+GROUP_DATA = 0x83
 PRIVATE_DATA = 0x84
 MASTER_REG_REQ = 0x90
 MASTER_REG_REPLY = 0x91
@@ -340,8 +341,8 @@ class IpscPeer:
             sent += 1
         return {"packets": sent, "bursts": bursts, "frames": len(ambe_frames)}
 
-    def send_data(self, src, dst, ts, bursts):
-        """A private message [(data type, 33 byte burst)], a packet every 60 ms."""
+    def send_data(self, src, dst, ts, bursts, private=True):
+        """A message to a radio or a group [(data type, 33 byte burst)], a packet every 60 ms."""
         self.call_seq = (self.call_seq % 255) + 1
         control = random.getrandbits(32).to_bytes(4, "big")
         rtp_ts = random.randint(0, 0x7FFFFFFF)
@@ -355,7 +356,7 @@ class IpscPeer:
                 block = parse_data_burst(burst)[0]
             last = i == len(bursts) - 1
             pt = 0x5E | (0x80 if i == 0 else 0) if last else 0xDD if i == 0 else 0x5D
-            head = bytearray(self._header(PRIVATE_DATA, src, dst, ts, END_MSK if last else 0, pt, rtp_ts, True))
+            head = bytearray(self._header(PRIVATE_DATA if private else GROUP_DATA, src, dst, ts, END_MSK if last else 0, pt, rtp_ts, True))
             head[13:17] = control
             rtp_ts = (rtp_ts + 480) & 0xFFFFFFFF
             body = (bytes([dt, 0xC0 if ts == 2 else 0x40]) + struct.pack(">H", (len(block) + 8) // 2) + b"\x80\x0a"
@@ -366,7 +367,7 @@ class IpscPeer:
 
     # ------------------------------------------------------------ receive
     def data_packets(self, ts):
-        """The private data the master sent on this slot, as MMDVMClient.data_packets has it: the
+        """The data the master sent on this slot, as MMDVMClient.data_packets has it: the
         packet's block as a burst on colour code 1."""
         out, first = [], {}
         with self.lock:
@@ -386,7 +387,7 @@ class IpscPeer:
             block = p[38:38 + size]
             info = trellis_encode(block[16:] + block[:16]) if dt == DT_RATE_34 else bptc_encode(block)
             out.append({"dt": dt, "burst": slot_burst(info, dt), "seq": (rtp - first[control]) & 0xFFFF,
-                        "src": int.from_bytes(p[6:9], "big"), "dst": int.from_bytes(p[9:12], "big"), "private": True,
+                        "src": int.from_bytes(p[6:9], "big"), "dst": int.from_bytes(p[9:12], "big"), "private": p[0] == PRIVATE_DATA,
                         "sid": control, "t": t})
         return out
 
@@ -436,7 +437,7 @@ class IpscPeer:
             try:
                 if op in (GROUP_VOICE, PRIVATE_VOICE):
                     self._voice(p, op == PRIVATE_VOICE)
-                elif op == PRIVATE_DATA and len(p) >= 31:
+                elif op in (GROUP_DATA, PRIVATE_DATA) and len(p) >= 31:
                     with self.lock:
                         self.data.append((time.monotonic(), p))
                 elif op in (MASTER_REG_REPLY, PEER_LIST_REPLY, MASTER_ALIVE_REPLY, DE_REG_REPLY):

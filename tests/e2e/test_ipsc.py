@@ -698,6 +698,16 @@ def test_private_message_waits(speech):
         private.message_waits(HOST, p, "IPSC", a, speech[1], p.deregister)
 
 
+def test_group_texts():
+    with peers(PEER_A, PEER_B) as (p, q), hotspot(HOTSPOT, "A") as a, hotspot(HOTSPOT2, "C") as b:
+        private.group_texts(HOST, p, "IPSC", a, b, q)
+
+
+def test_configured_callsign():
+    with peers(PEER_A):
+        private.configured_callsign(reload_urfd, "IPSC", PEER_A, lambda: repeaters()[PEER_A], urfd_log)
+
+
 def test_private_messages_m17():
     with peers(PEER_A) as (p,):
         private.texts_with_m17(HOST, p, "IPSC")

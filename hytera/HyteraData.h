@@ -1,4 +1,4 @@
-// Hytera IP Multi-Site private data (SMS) <-> DMRD
+// Hytera IP Multi-Site data (SMS, private and to a group) <-> DMRD
 //
 // Port of the data half of RYSEN hytera_voice.py HyteraVoiceTranslator (RYSEN 4af599c, GPLv3),
 // Copyright (C) 2026 Shane Daley, M0VUB <shane@freestar.network>
@@ -26,13 +26,14 @@ public:
     // one 72-byte media packet with a data slot type: its burst, nothing for a repeated one or anything else
     std::optional<SDmrd> Translate(const uint8_t *p, size_t n, uint32_t peerId, Clock now);
 
-    // a private data burst of urfd -> the 72-byte media packet on the repeater's colour code
+    // a data burst of urfd -> the 72-byte media packet on the repeater's colour code
     Bytes Encode(const SDmrd &d, uint8_t cc, uint8_t quality = 0);
 
 private:
     struct SIn
     {
         uint32_t stream = 0, src = 0, dst = 0;
+        bool unit = true;
         uint8_t seq = 0;
         uint8_t lastType = 0;
         Clock last = 0;
